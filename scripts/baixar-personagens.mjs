@@ -1,13 +1,14 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 
-const PAGINA_INICIAL = 11; // Próxima leva após as páginas 1..10
-const PAGINA_FINAL = 20;  // 10 páginas x 50 = até 500 novos personagens por rodada
+const PAGINA_INICIAL_PADRAO = 11; // Usado apenas se não existir arquivo de progresso
+const QUANTIDADE_PAGINAS_POR_RODADA = 10; // 10 páginas x 50 = até 500 personagens por execução
 const POR_PAGINA = 50;
 const PAUSA_ENTRE_PAGINAS_MS = 1200;
 
 const PASTA_SAIDA_IMAGENS = path.resolve("assets/cards");
 const ARQUIVO_CATALOGO = path.resolve("data/catalogo.json");
+const ARQUIVO_PROGRESSO = path.resolve("data/progresso-anilist.json");
 
 const QUERY_ANILIST = `
   query ($page: Int, $perPage: Int) {
@@ -72,6 +73,43 @@ async function carregarCatalogoExistente() {
   return [];
 }
 
+async function carregarProgresso() {
+  try {
+    const raw = await fs.readFile(ARQUIVO_PROGRESSO, "utf-8");
+    const parsed = JSON.parse(raw);
+    if (typeof parsed?.ultimaPagina === "number" && parsed.ultimaPagina >= 1) {
+      return parsed.ultimaPagina;
+    }
+  } catch {
+    // Ainda não há progresso salvo
+  }
+  return null;
+}
+
+async function salvarProgresso(ultimaPagina) {
+  await fs.writeFile(
+    ARQUIVO_PROGRESSO,
+    JSON.stringify({ ultimaPagina, atualizadoEm: new Date().toISOString() }, null, 2),
+    "utf-8"
+  );
+}
+
+function resolverIntervaloPaginas() {
+  const argInicio = Number.parseInt(process.argv[2], 10);
+  const argFim = Number.parseInt(process.argv[3], 10);
+
+  if (Number.isFinite(argInicio) && argInicio >= 1) {
+    const paginaInicial = argInicio;
+    const paginaFinal =
+      Number.isFinite(argFim) && argFim >= paginaInicial
+        ? argFim
+        : paginaInicial + QUANTIDADE_PAGINAS_POR_RODADA - 1;
+    return { paginaInicial, paginaFinal, manual: true };
+  }
+
+  return { paginaInicial: null, paginaFinal: null, manual: false };
+}
+
 async function buscarPaginaPersonagens(page) {
   const resp = await fetch("https://graphql.anilist.co", {
     method: "POST",
@@ -122,12 +160,27 @@ async function executar() {
   await fs.mkdir(PASTA_SAIDA_IMAGENS, { recursive: true });
   await fs.mkdir(path.dirname(ARQUIVO_CATALOGO), { recursive: true });
 
+  const intervaloManual = resolverIntervaloPaginas();
+  const ultimaPaginaSalva = await carregarProgresso();
+
+  const paginaInicial = intervaloManual.manual
+    ? intervaloManual.paginaInicial
+    : ultimaPaginaSalva !== null
+      ? ultimaPaginaSalva + 1
+      : PAGINA_INICIAL_PADRAO;
+
+  const paginaFinal = intervaloManual.manual
+    ? intervaloManual.paginaFinal
+    : paginaInicial + QUANTIDADE_PAGINAS_POR_RODADA - 1;
+
   const catalogo = await carregarCatalogoExistente();
   const idsVistos = new Set(catalogo.map((item) => item?.id).filter(Boolean));
   const totalInicial = catalogo.length;
 
-  for (let page = PAGINA_INICIAL; page <= PAGINA_FINAL; page++) {
-    console.log(`Buscando página ${page}/${PAGINA_FINAL} no AniList...`);
+  let maiorPaginaProcessada = ultimaPaginaSalva || 0;
+
+  for (let page = paginaInicial; page <= paginaFinal; page++) {
+    console.log(`Buscando página ${page}/${paginaFinal} no AniList...`);
 
     let personagens = [];
     try {
@@ -136,6 +189,11 @@ async function executar() {
       console.warn(`Aviso na página ${page}: ${err.message}`);
       await dormir(PAUSA_ENTRE_PAGINAS_MS * 2);
       continue;
+    }
+
+    if (!personagens.length) {
+      console.log(`Página ${page} retornou vazia (fim dos resultados disponíveis).`);
+      break;
     }
 
     for (const ch of personagens) {
@@ -181,14 +239,23 @@ async function executar() {
       }
     }
 
-    if (page < PAGINA_FINAL) {
+    maiorPaginaProcessada = Math.max(maiorPaginaProcessada, page);
+
+    if (page < paginaFinal) {
       await dormir(PAUSA_ENTRE_PAGINAS_MS);
     }
   }
 
   await fs.writeFile(ARQUIVO_CATALOGO, JSON.stringify(catalogo, null, 2), "utf-8");
+
+  if (maiorPaginaProcessada > 0) {
+    await salvarProgresso(maiorPaginaProcessada);
+  }
+
   const adicionados = catalogo.length - totalInicial;
-  console.log(`\nConcluído! +${adicionados} novos personagens adicionados (total: ${catalogo.length}) em ${ARQUIVO_CATALOGO}`);
+  console.log(`\nConcluído! Páginas processadas: ${paginaInicial}..${maiorPaginaProcessada || paginaInicial}`);
+  console.log(`+${adicionados} novos personagens adicionados (total: ${catalogo.length}) em ${ARQUIVO_CATALOGO}`);
+  console.log(`Próxima execução começará na página ${(maiorPaginaProcessada || paginaFinal) + 1}`);
   console.log(`Imagens salvas em ${PASTA_SAIDA_IMAGENS}`);
 }
 
