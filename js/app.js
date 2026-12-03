@@ -703,6 +703,52 @@ function criarCardHtml(carta, extraClasses = "") {
   `;
 }
 
+function abrirVisualizacaoCarta(carta) {
+  const modal = document.getElementById("modal");
+  if (!modal || !carta) return;
+
+  modal.innerHTML = `
+    <div id="card-preview-box" style="display:flex;flex-direction:column;align-items:center;gap:14px;max-width:92vw">
+      <div style="transform:scale(1.38);transform-origin:center;margin:28px 0">
+        ${criarCardHtml(carta, carta.inTrade ? "em-troca" : "")}
+      </div>
+      <span class="sub" style="color:#e2e8f0;font-size:13px;margin:0">Clique fora da carta para fechar</span>
+    </div>
+  `;
+
+  modal.classList.add("on");
+  modal.classList.remove("flash");
+
+  const fecharPreview = () => {
+    modal.classList.remove("on");
+    modal.innerHTML = "";
+    modal.onclick = null;
+  };
+
+  modal.onclick = (e) => {
+    const previewBox = document.getElementById("card-preview-box");
+    if (previewBox && !previewBox.contains(e.target)) {
+      fecharPreview();
+    }
+  };
+}
+
+function vincularVisualizacaoCartas(container, listaCartas) {
+  if (!container || !Array.isArray(listaCartas) || listaCartas.length === 0) return;
+  const mapaCartas = new Map(listaCartas.map((c) => [String(c.id), c]));
+  container.querySelectorAll(".card[data-card-id]").forEach((el) => {
+    if (el.dataset.previewBound === "1") return;
+    el.dataset.previewBound = "1";
+    el.style.cursor = "zoom-in";
+    el.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const cardId = el.getAttribute("data-card-id");
+      const carta = mapaCartas.get(String(cardId));
+      if (carta) abrirVisualizacaoCarta(carta);
+    });
+  });
+}
+
 async function garantirPerfilUsuario(user, nomeInformado = "") {
   const userRef = doc(db, "users", user.uid);
   const snap = await getDoc(userRef);
@@ -1503,7 +1549,7 @@ function renderSeletorCartaParaSlot(slots) {
         disponiveis.length === 0
           ? `<p class="sub">Nenhuma carta encontrada com esse filtro no seu inventário.</p>`
           : `
-            <div class="cards">
+            <div class="cards" id="seletor-slot-grid">
               ${disponiveis
                 .map((c) => {
                   const est = estimarPotencialCartaNoSlot(c, defAlvo.classe, bonusDupla);
@@ -1578,7 +1624,7 @@ function renderInicio(app) {
             ${criarBotaoDiscordHtml()}
           </div>
         </div>
-        <div class="fx">
+        <div class="fx" id="hero-destaque-box">
           <div class="sfx">BAFO!</div>
           <div class="tilt">
             ${destaque ? criarCardHtml(destaque) : `<div class="slot-empty" style="width:185px;color:var(--ink);background:var(--paper)">Sem cartas ainda</div>`}
@@ -1586,7 +1632,7 @@ function renderInicio(app) {
         </div>
       </div>
 
-      <div class="panel c">
+      <div class="panel c" id="bloco-time-container">
         <div class="row">
           <div>
             <h2>Seu Time (${ocupados}/6)</h2>
@@ -1619,6 +1665,8 @@ function renderInicio(app) {
   `;
 
   vincularEventosDiscord(app);
+  vincularVisualizacaoCartas(document.getElementById("hero-destaque-box"), minhasCartas);
+  vincularVisualizacaoCartas(document.getElementById("bloco-time-container"), minhasCartas);
   document.getElementById("btn-coletar-time")?.addEventListener("click", coletarRyousTime);
   document.getElementById("btn-cancelar-slot")?.addEventListener("click", () => {
     slotAtivoSelecao = null;
@@ -1716,15 +1764,11 @@ function renderPacotes(app) {
 }
 
 function renderColecao(app) {
-  const totalCatalogo = CATALOGO.length;
-  const desbloqueados = new Set(minhasCartas.map((c) => c.characterId)).size;
-  const pct = totalCatalogo > 0 ? Math.min(100, Math.round((desbloqueados / totalCatalogo) * 100)) : 0;
   const idsNoTime = obterIdsNoTime(perfilAtual);
 
   app.innerHTML = `
     <h1>Minha Coleção</h1>
-    <p class="sub">Personagens descobertos: <b>${desbloqueados}/${totalCatalogo}</b> (${pct}%) • Total de cartas: <b>${minhasCartas.length}</b></p>
-    <div class="bar" style="margin-bottom:24px"><i style="width:${pct}%"></i></div>
+    <p class="sub">Total de cartas: <b>${minhasCartas.length}</b></p>
 
     <div class="panel" style="margin-bottom:24px">
       <h2 style="font-size:20px;margin-bottom:14px">Suas Cartas (${minhasCartas.length})</h2>
@@ -1732,7 +1776,7 @@ function renderColecao(app) {
         minhasCartas.length === 0
           ? `<div class="empty"><p class="sub">Você ainda não possui cartas. Vá até <b>Pacotes</b> para abrir o seu primeiro!</p></div>`
           : `
-            <div class="cards">
+            <div class="cards" id="colecao-cartas-grid">
               ${minhasCartas
                 .map(
                   (c) => `
@@ -1748,29 +1792,9 @@ function renderColecao(app) {
           `
       }
     </div>
-
-    <div class="panel c">
-      <h2 style="font-size:20px;margin-bottom:14px">Álbum do Catálogo</h2>
-      <div class="cards">
-        ${CATALOGO.map((item) => {
-          const possui = minhasCartas.some((c) => c.characterId === item.id);
-          const exemplo = {
-            id: `album-${item.id}`,
-            characterId: item.id,
-            anime: item.anime,
-            personagem: item.personagem,
-            raridade: item.raridade,
-            classe: normalizarClasse(item.classe, item.id),
-            imagem: item.imagem,
-            hue: item.hue || 210,
-            print: 1,
-            borda: 1
-          };
-          return criarCardHtml(exemplo, possui ? "" : "lock");
-        }).join("")}
-      </div>
-    </div>
   `;
+
+  vincularVisualizacaoCartas(document.getElementById("colecao-cartas-grid"), minhasCartas);
 }
 
 function traduzirStatusTroca(status) {
@@ -1825,7 +1849,7 @@ function renderListaTrocas(lista, tipo) {
       }
 
       return `
-        <div class="panel s" style="margin-bottom:14px">
+        <div class="panel s" style="margin-bottom:14px" data-trade-card="${t.id}">
           <div class="row" style="margin-bottom:10px">
             <b>${tipo === "recebidas" ? `De: ${t.fromUserName} (ID: ${t.fromPlayerId})` : `Para: ${t.toUserName} (ID: ${t.toPlayerId})`}</b>
             <span class="sp"></span>
@@ -1873,9 +1897,9 @@ function renderTrocas(app) {
 
     ${
       abaTrocas === "recebidas"
-        ? `<div class="panel">${renderListaTrocas(trocasRecebidas, "recebidas")}</div>`
+        ? `<div class="panel" id="trocas-recebidas-panel">${renderListaTrocas(trocasRecebidas, "recebidas")}</div>`
         : abaTrocas === "enviadas"
-        ? `<div class="panel">${renderListaTrocas(trocasEnviadas, "enviadas")}</div>`
+        ? `<div class="panel" id="trocas-enviadas-panel">${renderListaTrocas(trocasEnviadas, "enviadas")}</div>`
         : `
           <div class="panel">
             ${
@@ -1934,6 +1958,17 @@ function renderTrocas(app) {
         `
     }
   `;
+
+  const todasTrocas = [...trocasRecebidas, ...trocasEnviadas];
+  todasTrocas.forEach((t) => {
+    const cardEl = app.querySelector(`[data-trade-card="${t.id}"]`);
+    if (!cardEl) return;
+    const cartasDaTroca = [
+      ...obterCartasVisuaisDaTroca(t, "offered"),
+      ...obterCartasVisuaisDaTroca(t, "requested")
+    ];
+    vincularVisualizacaoCartas(cardEl, cartasDaTroca);
+  });
 
   document.getElementById("tab-proposta")?.addEventListener("click", () => {
     abaTrocas = "proposta";
