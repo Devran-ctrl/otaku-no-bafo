@@ -21,6 +21,7 @@ import {
 const UMA_HORA_MS = 60 * 60 * 1000;
 const TRINTA_MINUTOS_MS = 30 * 60 * 1000;
 const CACHE_CATALOGO_KEY = "otaku_bafo_catalogo_local_v1";
+const TTL_TROCAS_MS = 60 * 1000;
 
 const PRECO_PACOTE_CLASSICO = 130;
 const PRECO_PACOTE_PREMIUM = 350;
@@ -232,9 +233,30 @@ function resolverImagemLocalCatalogo(imgUrl = "", charId = "", personagem = "", 
   return raw;
 }
 
-async function carregarCatalogoAmplo() {
+let catalogoCarregadoNestaSessao = false;
+
+async function carregarCatalogoAmplo(forcarRede = false) {
+  if (!forcarRede && catalogoCarregadoNestaSessao && Array.isArray(CATALOGO) && CATALOGO.length > 0) {
+    return;
+  }
+
   try {
-    const resp = await fetch("./data/catalogo.json", { cache: "no-store" });
+    const cachedRaw = sessionStorage.getItem(CACHE_CATALOGO_KEY);
+    if (!forcarRede && cachedRaw) {
+      const parsed = JSON.parse(cachedRaw);
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        CATALOGO = parsed.map((item) => ({
+          ...item,
+          classe: normalizarClasse(item.classe, item.id)
+        }));
+        catalogoCarregadoNestaSessao = true;
+        return;
+      }
+    }
+  } catch (_) {}
+
+  try {
+    const resp = await fetch("./data/catalogo.json", { cache: "default" });
     if (resp.ok) {
       const dados = await resp.json();
       if (Array.isArray(dados) && dados.length > 0) {
@@ -248,6 +270,7 @@ async function carregarCatalogoAmplo() {
           });
         });
         CATALOGO = Array.from(mapa.values());
+        catalogoCarregadoNestaSessao = true;
         try {
           sessionStorage.setItem(CACHE_CATALOGO_KEY, JSON.stringify(CATALOGO));
         } catch (_) {}
@@ -258,21 +281,8 @@ async function carregarCatalogoAmplo() {
     console.warn("Não foi possível ler ./data/catalogo.json, usando cache/reserva:", err);
   }
 
-  try {
-    const cachedRaw = sessionStorage.getItem(CACHE_CATALOGO_KEY);
-    if (cachedRaw) {
-      const parsed = JSON.parse(cachedRaw);
-      if (Array.isArray(parsed) && parsed.length > 0) {
-        CATALOGO = parsed.map((item) => ({
-          ...item,
-          classe: normalizarClasse(item.classe, item.id)
-        }));
-        return;
-      }
-    }
-  } catch (_) {}
-
   CATALOGO = [...CATALOGO_RESERVA];
+  catalogoCarregadoNestaSessao = true;
 }
 
 let CATALOGO = [...CATALOGO_RESERVA];
@@ -286,6 +296,7 @@ let solicitadasIds = new Set();
 let contrapropostaOrigemId = null;
 let trocasRecebidas = [];
 let trocasEnviadas = [];
+let ultimaAtualizacaoTrocas = 0;
 let abaTrocas = "proposta";
 let carregandoSessao = false;
 let slotAtivoSelecao = null;
@@ -838,9 +849,9 @@ function vincularVisualizacaoCartas(container, listaCartas) {
   });
 }
 
-async function garantirPerfilUsuario(user, nomeInformado = "") {
+async function garantirPerfilUsuario(user, nomeInformado = "", snapExistente = null) {
   const userRef = doc(db, "users", user.uid);
-  const snap = await getDoc(userRef);
+  const snap = snapExistente || (await getDoc(userRef));
 
   const nomeFinal =
     nomeInformado ||
@@ -860,6 +871,7 @@ async function garantirPerfilUsuario(user, nomeInformado = "") {
     const novoPerfil = {
       uid: user.uid,
       nome: nomeFinal,
+      nomeLower: nomeFinal.toLowerCase(),
       email: user.email || "",
       playerId,
       pontos: 250,
@@ -880,6 +892,9 @@ async function garantirPerfilUsuario(user, nomeInformado = "") {
 
   if (!dados.playerId) {
     updates.playerId = gerarPlayerId();
+  }
+  if (!dados.nomeLower && (dados.nome || nomeFinal)) {
+    updates.nomeLower = String(dados.nome || nomeFinal).toLowerCase();
   }
   if (typeof dados.pontos !== "number") {
     updates.pontos = 250;
@@ -906,10 +921,16 @@ async function garantirPerfilUsuario(user, nomeInformado = "") {
   return perfilAtual;
 }
 
-async function carregarTrocasUsuario() {
+async function carregarTrocasUsuario(forcar = false) {
   if (!usuarioAtual) {
     trocasRecebidas = [];
     trocasEnviadas = [];
+    ultimaAtualizacaoTrocas = 0;
+    return;
+  }
+
+  const agora = Date.now();
+  if (!forcar && ultimaAtualizacaoTrocas > 0 && agora - ultimaAtualizacaoTrocas < TTL_TROCAS_MS) {
     return;
   }
 
@@ -931,16 +952,27 @@ async function carregarTrocasUsuario() {
   trocasEnviadas = snapEnviadas.docs
     .map((d) => ({ id: d.id, ...d.data() }))
     .sort(ordenarPorDataDesc);
+
+  ultimaAtualizacaoTrocas = Date.now();
 }
 
-async function carregarDadosJogo() {
+async function carregarDadosJogo(opcoes = {}) {
   if (!usuarioAtual) return;
 
-  await carregarCatalogoAmplo();
-  await garantirPerfilUsuario(usuarioAtual);
+  const {
+    incluirTrocas = false,
+    forcarTrocas = false,
+    atualizarAlvo = false
+  } = opcoes;
 
-  const qCartas = query(collection(db, "cards"), where("ownerId", "==", usuarioAtual.uid));
-  const snapCartas = await getDocs(qCartas);
+  const [, userSnap, snapCartas] = await Promise.all([
+    carregarCatalogoAmplo(),
+    getDoc(doc(db, "users", usuarioAtual.uid)),
+    getDocs(query(collection(db, "cards"), where("ownerId", "==", usuarioAtual.uid)))
+  ]);
+
+  await garantirPerfilUsuario(usuarioAtual, "", userSnap);
+
   minhasCartas = snapCartas.docs.map((d) => {
     const data = d.data();
     return {
@@ -975,9 +1007,11 @@ async function carregarDadosJogo() {
     }
   }
 
-  await carregarTrocasUsuario();
+  if (incluirTrocas || obterRotaAtual() === "trocas") {
+    await carregarTrocasUsuario(forcarTrocas);
+  }
 
-  if (jogadorAlvo?.uid) {
+  if (atualizarAlvo && jogadorAlvo?.uid) {
     const qAlvo = query(collection(db, "cards"), where("ownerId", "==", jogadorAlvo.uid));
     const snapAlvo = await getDocs(qAlvo);
     cartasAlvo = snapAlvo.docs.map((d) => ({ id: d.id, ...d.data() }));
@@ -1015,6 +1049,7 @@ async function atribuirCartaAoSlot(slotKey, cartaId) {
 
   await updateDoc(doc(db, "users", usuarioAtual.uid), { timeSlots: slots });
   perfilAtual.timeSlots = slots;
+  slotAtivoSelecao = null;
   mostrarToast(cartaId ? "Carta escalada no time!" : "Slot esvaziado.");
   render();
 }
@@ -1058,15 +1093,19 @@ async function coletarRyousTime() {
     return;
   }
 
+  const agoraColeta = Date.now();
   await runTransaction(db, async (tx) => {
     const userRef = doc(db, "users", usuarioAtual.uid);
     const snap = await tx.get(userRef);
     const dados = snap.data() || {};
     tx.update(userRef, {
       pontos: (dados.pontos || 0) + totalGerado,
-      ultimaColetaVitrine: Date.now()
+      ultimaColetaVitrine: agoraColeta
     });
   });
+
+  perfilAtual.pontos = (perfilAtual.pontos || 0) + totalGerado;
+  perfilAtual.ultimaColetaVitrine = agoraColeta;
 
   ultimoResultadoColeta = {
     totalGerado,
@@ -1075,7 +1114,7 @@ async function coletarRyousTime() {
   };
 
   mostrarToast(`+${totalGerado} Ryous coletados!`);
-  await carregarDadosJogo();
+  render();
 }
 
 function abrirModalRevelacao(cartasCriadas) {
@@ -1362,7 +1401,7 @@ async function enviarPropostaTroca() {
     contrapropostaOrigemId = null;
     abaTrocas = "enviadas";
     mostrarToast("Proposta enviada e cartas bloqueadas para troca!");
-    await carregarDadosJogo();
+    await carregarDadosJogo({ incluirTrocas: true, forcarTrocas: true });
   } catch (err) {
     console.error("Erro ao enviar proposta de troca:", err);
     mostrarToast(err?.message || "Não foi possível enviar a proposta.");
@@ -1473,7 +1512,7 @@ async function aceitarTroca(tradeId) {
     });
 
     mostrarToast("Troca concluída com sucesso!");
-    await carregarDadosJogo();
+    await carregarDadosJogo({ incluirTrocas: true, forcarTrocas: true, atualizarAlvo: true });
   } catch (err) {
     console.error("Erro ao aceitar troca:", err);
     mostrarToast(err?.message || "Não foi possível concluir a troca.");
@@ -1507,7 +1546,7 @@ async function recusarOuCancelarTroca(tradeId, novoStatus) {
     });
 
     mostrarToast(novoStatus === "rejected" ? "Proposta recusada." : "Proposta cancelada.");
-    await carregarDadosJogo();
+    await carregarDadosJogo({ incluirTrocas: true, forcarTrocas: true, atualizarAlvo: true });
   } catch (err) {
     console.error("Erro ao atualizar troca:", err);
     mostrarToast(err?.message || "Erro ao atualizar proposta.");
@@ -1691,6 +1730,44 @@ function renderNav(rota) {
     .join("");
 }
 
+function atualizarStatusTempoNaTela() {
+  if (!usuarioAtual || !perfilAtual) return;
+  const rota = obterRotaAtual();
+  const semLimite = ehContaSemLimite();
+
+  if (rota === "inicio") {
+    const { ciclos, restanteMs } = calcularCiclosCompletosHora();
+    const podeColetar = semLimite || ciclos > 0;
+    const statusCicloEl = document.getElementById("status-ciclo-time");
+    if (statusCicloEl) {
+      statusCicloEl.innerHTML = podeColetar
+        ? `<b>${semLimite ? Math.max(1, ciclos) : ciclos} ciclo(s) pronto(s)</b>`
+        : `Próximo ciclo em <b>${formatarDuracao(restanteMs)}</b>`;
+    }
+    const btnColetar = document.getElementById("btn-coletar-time");
+    if (btnColetar) {
+      btnColetar.disabled = !podeColetar;
+      btnColetar.textContent = `Coletar Ryous ${semLimite ? "(Ilimitado)" : ciclos > 0 ? `(${ciclos}h)` : ""}`.trim();
+    }
+  } else if (rota === "pacotes") {
+    const ultimoGratis = perfilAtual?.ultimoResgateGratis || 0;
+    const decorridoGratis = Date.now() - ultimoGratis;
+    const gratisPronto = semLimite || decorridoGratis >= TRINTA_MINUTOS_MS;
+    const restanteGratis = Math.max(0, TRINTA_MINUTOS_MS - decorridoGratis);
+    const statusGratisEl = document.getElementById("status-gratis-pacote");
+    if (statusGratisEl) {
+      statusGratisEl.textContent = gratisPronto
+        ? "Disponível agora!"
+        : `Próximo em ${formatarDuracao(restanteGratis)}`;
+    }
+    const btnGratis = document.getElementById("btn-pacote-gratis");
+    if (btnGratis) {
+      btnGratis.disabled = !gratisPronto;
+      btnGratis.textContent = gratisPronto ? "Resgatar Grátis" : formatarDuracao(restanteGratis);
+    }
+  }
+}
+
 function renderInicio(app) {
   const slots = obterTimeSlots(perfilAtual);
   const ocupados = obterIdsNoTime(perfilAtual).size;
@@ -1727,7 +1804,7 @@ function renderInicio(app) {
             <h2>Seu Time (${ocupados}/6)</h2>
             <p class="sub" style="margin-bottom:4px">
               Estimativa por hora: <b>${faixaHora.minTotal}–${faixaHora.maxTotal} Ryous/h</b> •
-              ${podeColetar ? `<b>${semLimite ? Math.max(1, ciclos) : ciclos} ciclo(s) pronto(s)</b>` : `Próximo ciclo em <b>${formatarDuracao(restanteMs)}</b>`}
+              <span id="status-ciclo-time">${podeColetar ? `<b>${semLimite ? Math.max(1, ciclos) : ciclos} ciclo(s) pronto(s)</b>` : `Próximo ciclo em <b>${formatarDuracao(restanteMs)}</b>`}</span>
             </p>
           </div>
           <span class="sp"></span>
@@ -1810,7 +1887,7 @@ function renderPacotes(app) {
         <div class="pack">
           <div class="pk" style="--a:#19d3e6;--b:#2563eb">★</div>
           <h3>Pacote Grátis</h3>
-          <p class="sub">3 cartas • 1★ (82%) • 2★ (15%) • 3★ (3%)<br>${gratisPronto ? "Disponível agora!" : `Próximo em ${formatarDuracao(restanteGratis)}`}</p>
+          <p class="sub">3 cartas • 1★ (82%) • 2★ (15%) • 3★ (3%)<br><span id="status-gratis-pacote">${gratisPronto ? "Disponível agora!" : `Próximo em ${formatarDuracao(restanteGratis)}`}</span></p>
           <button type="button" class="btn y" id="btn-pacote-gratis" ${gratisPronto ? "" : "disabled"}>
             ${gratisPronto ? "Resgatar Grátis" : formatarDuracao(restanteGratis)}
           </button>
@@ -2180,12 +2257,14 @@ function renderTrocas(app) {
     abaTrocas = "proposta";
     render();
   });
-  document.getElementById("tab-recebidas")?.addEventListener("click", () => {
+  document.getElementById("tab-recebidas")?.addEventListener("click", async () => {
     abaTrocas = "recebidas";
+    await carregarTrocasUsuario(false);
     render();
   });
-  document.getElementById("tab-enviadas")?.addEventListener("click", () => {
+  document.getElementById("tab-enviadas")?.addEventListener("click", async () => {
     abaTrocas = "enviadas";
+    await carregarTrocasUsuario(false);
     render();
   });
 
@@ -2411,15 +2490,16 @@ document.getElementById("btn-cadastrar")?.addEventListener("click", async (e) =>
 
 window.addEventListener("resize", atualizarEnquadramentoVisual);
 
-window.addEventListener("hashchange", () => {
-  if (usuarioAtual && perfilAtual) render();
+window.addEventListener("hashchange", async () => {
+  if (!usuarioAtual || !perfilAtual) return;
+  if (obterRotaAtual() === "trocas") {
+    await carregarTrocasUsuario(false);
+  }
+  render();
 });
 
 setInterval(() => {
-  const rota = obterRotaAtual();
-  if (usuarioAtual && perfilAtual && (rota === "inicio" || rota === "pacotes") && !slotAtivoSelecao) {
-    render();
-  }
+  atualizarStatusTempoNaTela();
 }, 1000);
 
 atualizarEnquadramentoVisual();
@@ -2437,6 +2517,7 @@ onAuthStateChanged(auth, async (user) => {
       cartasAlvo = [];
       trocasRecebidas = [];
       trocasEnviadas = [];
+      ultimaAtualizacaoTrocas = 0;
       ofertadasIds.clear();
       solicitadasIds.clear();
       contrapropostaOrigemId = null;
