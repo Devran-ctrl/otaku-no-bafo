@@ -557,6 +557,49 @@ function formatarPrint(printNum) {
   return `#${String(num).padStart(2, "0")}`;
 }
 
+function serializarCartaParaTroca(carta) {
+  const catalogoItem = CATALOGO.find((item) => item.id === carta.characterId);
+  return {
+    id: carta.id,
+    characterId: carta.characterId || "",
+    personagem: carta.personagem || catalogoItem?.personagem || "Personagem",
+    anime: carta.anime || catalogoItem?.anime || "Anime",
+    raridade: carta.raridade || catalogoItem?.raridade || "comum",
+    classe: normalizarClasse(carta.classe, carta.characterId),
+    borda: Math.min(3, Math.max(1, Number(carta.borda) || 1)),
+    print: Math.max(1, Number(carta.print) || 1),
+    imagem: carta.imagem || catalogoItem?.imagem || "",
+    hue: carta.hue || catalogoItem?.hue || 210
+  };
+}
+
+function reconstruirCartasDeResumo(resumoLista = [], prefixo = "resumo") {
+  if (!Array.isArray(resumoLista)) return [];
+  return resumoLista.map((texto, idx) => {
+    const str = String(texto || "");
+    const matchPrint = str.match(/#(\d+)/);
+    const printNum = matchPrint ? Number(matchPrint[1]) : 1;
+    const nomeLimpo = str.replace(/\s*#\d+\s*$/, "").trim() || "Carta";
+    const encontrado = CATALOGO.find(
+      (item) =>
+        item.personagem.toLowerCase() === nomeLimpo.toLowerCase() ||
+        item.personagem.toLowerCase().includes(nomeLimpo.toLowerCase())
+    );
+    return {
+      id: `${prefixo}-${idx}-${nomeLimpo}`,
+      characterId: encontrado?.id || "",
+      personagem: encontrado?.personagem || nomeLimpo,
+      anime: encontrado?.anime || "Anime",
+      raridade: encontrado?.raridade || "comum",
+      classe: encontrado?.classe || "atacante",
+      borda: 1,
+      print: printNum,
+      imagem: encontrado?.imagem || "",
+      hue: encontrado?.hue || 210
+    };
+  });
+}
+
 function criarCardHtml(carta, extraClasses = "") {
   const catalogoItem = CATALOGO.find((item) => item.id === carta.characterId);
   const nivel = Math.min(3, Math.max(1, Number(carta.borda) || 1));
@@ -1082,8 +1125,10 @@ async function enviarPropostaTroca() {
         toPlayerId: jogadorAlvo.playerId,
         toUserName: jogadorAlvo.nome,
         offeredCardIds: minhasSelecionadas.map((c) => c.id),
+        offeredCards: minhasSelecionadas.map((c) => serializarCartaParaTroca(c)),
         offeredSummary: minhasSelecionadas.map((c) => `${c.personagem} ${formatarPrint(c.print)}`),
         requestedCardIds: alvoSelecionadas.map((c) => c.id),
+        requestedCards: alvoSelecionadas.map((c) => serializarCartaParaTroca(c)),
         requestedSummary: alvoSelecionadas.map((c) => `${c.personagem} ${formatarPrint(c.print)}`),
         isCounterOffer: Boolean(contrapropostaOrigemId),
         status: "pending",
@@ -1159,7 +1204,6 @@ async function aceitarTroca(tradeId) {
       const toUserRef = doc(db, "users", trade.toUserId);
       const [fromUserSnap, toUserSnap] = await Promise.all([tx.get(fromUserRef), tx.get(toUserRef)]);
 
-      // Transfere posse das cartas ofertadas (from -> to) e solicitadas (to -> from)
       for (const ref of offeredRefs) {
         tx.update(ref, {
           ownerId: trade.toUserId,
@@ -1173,7 +1217,6 @@ async function aceitarTroca(tradeId) {
         });
       }
 
-      // Remove cartas transferidas dos slots de time de cada jogador, se estiverem escaladas
       if (fromUserSnap.exists()) {
         const slotsFrom = obterTimeSlots(fromUserSnap.data());
         const setRecebidas = new Set(requestedIds);
@@ -1651,6 +1694,20 @@ function traduzirStatusTroca(status) {
   return status || "Desconhecido";
 }
 
+function obterCartasVisuaisDaTroca(trade, lado) {
+  if (lado === "offered") {
+    if (Array.isArray(trade.offeredCards) && trade.offeredCards.length > 0) {
+      return trade.offeredCards;
+    }
+    return reconstruirCartasDeResumo(trade.offeredSummary, `of-${trade.id}`);
+  }
+
+  if (Array.isArray(trade.requestedCards) && trade.requestedCards.length > 0) {
+    return trade.requestedCards;
+  }
+  return reconstruirCartasDeResumo(trade.requestedSummary, `req-${trade.id}`);
+}
+
 function renderListaTrocas(lista, tipo) {
   if (!lista || lista.length === 0) {
     return `<p class="sub">Nenhuma proposta ${tipo === "recebidas" ? "recebida" : "enviada"} até o momento.</p>`;
@@ -1658,14 +1715,14 @@ function renderListaTrocas(lista, tipo) {
 
   return lista
     .map((t) => {
-      const ofertado = (t.offeredSummary || []).join(", ") || "—";
-      const solicitado = (t.requestedSummary || []).join(", ") || "—";
       const isPending = t.status === "pending";
+      const cartasOferecidas = obterCartasVisuaisDaTroca(t, "offered");
+      const cartasSolicitadas = obterCartasVisuaisDaTroca(t, "requested");
 
       let botoes = "";
       if (isPending && tipo === "recebidas") {
         botoes = `
-          <div class="row" style="gap:8px;margin-top:10px">
+          <div class="row" style="gap:8px;margin-top:14px">
             <button type="button" class="btn y" data-aceitar-troca="${t.id}">Aceitar Troca</button>
             <button type="button" class="btn" data-recusar-troca="${t.id}">Recusar</button>
             <button type="button" class="btn w" data-contraproposta-troca="${t.id}">Contrapropor</button>
@@ -1673,21 +1730,36 @@ function renderListaTrocas(lista, tipo) {
         `;
       } else if (isPending && tipo === "enviadas") {
         botoes = `
-          <div class="row" style="gap:8px;margin-top:10px">
+          <div class="row" style="gap:8px;margin-top:14px">
             <button type="button" class="btn" data-cancelar-troca="${t.id}">Cancelar Proposta</button>
           </div>
         `;
       }
 
       return `
-        <div class="panel s" style="margin-bottom:12px">
-          <div class="row" style="margin-bottom:6px">
+        <div class="panel s" style="margin-bottom:14px">
+          <div class="row" style="margin-bottom:10px">
             <b>${tipo === "recebidas" ? `De: ${t.fromUserName} (ID: ${t.fromPlayerId})` : `Para: ${t.toUserName} (ID: ${t.toPlayerId})`}</b>
             <span class="sp"></span>
             <span class="tag">${traduzirStatusTroca(t.status)}</span>
           </div>
-          <p class="sub" style="margin-bottom:4px"><b>Oferece (${t.fromUserName}):</b> ${ofertado}</p>
-          <p class="sub" style="margin-bottom:4px"><b>Solicita (${t.toUserName}):</b> ${solicitado}</p>
+
+          <div class="swap" style="margin-top:6px">
+            <div class="side">
+              <h3>Oferece (${t.fromUserName}) • ${cartasOferecidas.length} carta(s)</h3>
+              <div class="cards">
+                ${cartasOferecidas.map((c) => `<div class="mini">${criarCardHtml(c)}</div>`).join("")}
+              </div>
+            </div>
+            <div class="vs">⇄</div>
+            <div class="side">
+              <h3>Solicita (${t.toUserName}) • ${cartasSolicitadas.length} carta(s)</h3>
+              <div class="cards">
+                ${cartasSolicitadas.map((c) => `<div class="mini">${criarCardHtml(c)}</div>`).join("")}
+              </div>
+            </div>
+          </div>
+
           ${botoes}
         </div>
       `;
