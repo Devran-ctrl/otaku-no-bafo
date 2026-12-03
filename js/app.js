@@ -291,6 +291,9 @@ let carregandoSessao = false;
 let slotAtivoSelecao = null;
 let filtroClasseSlot = "todas";
 let ordenacaoEstrelasSlot = "padrao";
+let filtroAnimeColecao = "todos";
+let filtroBordaColecao = "todas";
+let buscaTextoColecao = "";
 let ultimoResultadoColeta = null;
 
 const ultimoPrintCache = new Map();
@@ -1549,7 +1552,7 @@ function renderSeletorCartaParaSlot(slots) {
         disponiveis.length === 0
           ? `<p class="sub">Nenhuma carta encontrada com esse filtro no seu inventário.</p>`
           : `
-            <div class="cards" id="seletor-slot-grid">
+            <div class="cards">
               ${disponiveis
                 .map((c) => {
                   const est = estimarPotencialCartaNoSlot(c, defAlvo.classe, bonusDupla);
@@ -1624,7 +1627,7 @@ function renderInicio(app) {
             ${criarBotaoDiscordHtml()}
           </div>
         </div>
-        <div class="fx" id="hero-destaque-box">
+        <div class="fx">
           <div class="sfx">BAFO!</div>
           <div class="tilt">
             ${destaque ? criarCardHtml(destaque) : `<div class="slot-empty" style="width:185px;color:var(--ink);background:var(--paper)">Sem cartas ainda</div>`}
@@ -1632,7 +1635,7 @@ function renderInicio(app) {
         </div>
       </div>
 
-      <div class="panel c" id="bloco-time-container">
+      <div class="panel c">
         <div class="row">
           <div>
             <h2>Seu Time (${ocupados}/6)</h2>
@@ -1665,8 +1668,6 @@ function renderInicio(app) {
   `;
 
   vincularEventosDiscord(app);
-  vincularVisualizacaoCartas(document.getElementById("hero-destaque-box"), minhasCartas);
-  vincularVisualizacaoCartas(document.getElementById("bloco-time-container"), minhasCartas);
   document.getElementById("btn-coletar-time")?.addEventListener("click", coletarRyousTime);
   document.getElementById("btn-cancelar-slot")?.addEventListener("click", () => {
     slotAtivoSelecao = null;
@@ -1763,21 +1764,119 @@ function renderPacotes(app) {
   });
 }
 
+function obterAnimeResolvido(carta) {
+  const catItem = localizarCatalogoCard(carta);
+  if (carta?.anime && carta.anime !== "Anime") return String(carta.anime).trim();
+  if (catItem?.anime) return String(catItem.anime).trim();
+  return "Anime";
+}
+
+function obterPersonagemResolvido(carta) {
+  const catItem = localizarCatalogoCard(carta);
+  return String(carta?.personagem || catItem?.personagem || "Personagem").trim();
+}
+
 function renderColecao(app) {
   const idsNoTime = obterIdsNoTime(perfilAtual);
+
+  const animesDisponiveis = Array.from(
+    new Set(minhasCartas.map((c) => obterAnimeResolvido(c)).filter(Boolean))
+  ).sort((a, b) => a.localeCompare(b, "pt-BR", { sensitivity: "base" }));
+
+  if (filtroAnimeColecao !== "todos" && !animesDisponiveis.includes(filtroAnimeColecao)) {
+    filtroAnimeColecao = "todos";
+  }
+
+  const termoBusca = normalizarBuscaColecao(buscaTextoColecao);
+
+  const cartasFiltradas = minhasCartas.filter((c) => {
+    const animeCarta = obterAnimeResolvido(c);
+    const personagemCarta = obterPersonagemResolvido(c);
+    const bordaNum = Math.min(3, Math.max(1, Number(c.borda) || 1));
+
+    if (filtroAnimeColecao !== "todos" && animeCarta !== filtroAnimeColecao) {
+      return false;
+    }
+
+    if (filtroBordaColecao !== "todas" && bordaNum !== Number(filtroBordaColecao)) {
+      return false;
+    }
+
+    if (termoBusca) {
+      const matchPersonagem = normalizarBuscaColecao(personagemCarta).includes(termoBusca);
+      const matchAnime = normalizarBuscaColecao(animeCarta).includes(termoBusca);
+      if (!matchPersonagem && !matchAnime) {
+        return false;
+      }
+    }
+
+    return true;
+  });
+
+  const temFiltroAtivo =
+    filtroAnimeColecao !== "todos" || filtroBordaColecao !== "todas" || Boolean(buscaTextoColecao.trim());
 
   app.innerHTML = `
     <h1>Minha Coleção</h1>
     <p class="sub">Total de cartas: <b>${minhasCartas.length}</b></p>
 
     <div class="panel" style="margin-bottom:24px">
-      <h2 style="font-size:20px;margin-bottom:14px">Suas Cartas (${minhasCartas.length})</h2>
+      <div class="row" style="margin-bottom:14px;flex-wrap:wrap;gap:10px">
+        <h2 style="font-size:20px;margin:0">
+          Suas Cartas (${temFiltroAtivo ? `${cartasFiltradas.length}/${minhasCartas.length}` : minhasCartas.length})
+        </h2>
+        <span class="sp"></span>
+        ${
+          temFiltroAtivo
+            ? `<button type="button" class="btn w" id="btn-limpar-filtros-colecao" style="padding:6px 12px;font-size:12px">Limpar Filtros</button>`
+            : ""
+        }
+      </div>
+
+      <div class="row" style="margin-bottom:16px;flex-wrap:wrap;gap:10px">
+        <input
+          id="input-busca-colecao"
+          class="txt"
+          type="text"
+          placeholder="Buscar personagem ou anime..."
+          style="min-width:220px;flex:1;max-width:320px"
+          value="${buscaTextoColecao.replace(/"/g, "&quot;")}"
+        >
+
+        <label style="font-size:13px;font-weight:800;display:flex;align-items:center;gap:6px">
+          Anime:
+          <select id="filtro-anime-colecao" class="txt">
+            <option value="todos" ${filtroAnimeColecao === "todos" ? "selected" : ""}>Todos os animes</option>
+            ${animesDisponiveis
+              .map(
+                (animeNome) =>
+                  `<option value="${animeNome.replace(/"/g, "&quot;")}" ${
+                    filtroAnimeColecao === animeNome ? "selected" : ""
+                  }>${animeNome}</option>`
+              )
+              .join("")}
+          </select>
+        </label>
+
+        <label style="font-size:13px;font-weight:800;display:flex;align-items:center;gap:6px">
+          Borda:
+          <select id="filtro-borda-colecao" class="txt">
+            <option value="todas" ${filtroBordaColecao === "todas" ? "selected" : ""}>Todas as bordas</option>
+            <option value="1" ${filtroBordaColecao === "1" ? "selected" : ""}>★ Borda 1 (Prata / 1★)</option>
+            <option value="2" ${filtroBordaColecao === "2" ? "selected" : ""}>★★ Borda 2 (Azul / 2★)</option>
+            <option value="3" ${filtroBordaColecao === "3" ? "selected" : ""}>★★★ Borda 3 (Ouro / 3★)</option>
+          </select>
+        </label>
+      </div>
+
       ${
         minhasCartas.length === 0
           ? `<div class="empty"><p class="sub">Você ainda não possui cartas. Vá até <b>Pacotes</b> para abrir o seu primeiro!</p></div>`
+          : cartasFiltradas.length === 0
+          ? `<div class="empty"><p class="sub">Nenhuma carta encontrada com os filtros atuais.</p></div>`
           : `
             <div class="cards" id="colecao-cartas-grid">
-              ${minhasCartas
+              ${cartasFiltradas
                 .map(
                   (c) => `
                   <div style="position:relative">
@@ -1794,7 +1893,42 @@ function renderColecao(app) {
     </div>
   `;
 
-  vincularVisualizacaoCartas(document.getElementById("colecao-cartas-grid"), minhasCartas);
+  vincularVisualizacaoCartas(document.getElementById("colecao-cartas-grid"), cartasFiltradas);
+
+  const inputBusca = document.getElementById("input-busca-colecao");
+  inputBusca?.addEventListener("input", (e) => {
+    buscaTextoColecao = e.target.value;
+    const cursorPos = e.target.selectionStart;
+    renderColecao(app);
+    const novoInput = document.getElementById("input-busca-colecao");
+    if (novoInput) {
+      novoInput.focus();
+      if (typeof cursorPos === "number") {
+        novoInput.setSelectionRange(cursorPos, cursorPos);
+      }
+    }
+  });
+
+  document.getElementById("filtro-anime-colecao")?.addEventListener("change", (e) => {
+    filtroAnimeColecao = e.target.value;
+    renderColecao(app);
+  });
+
+  document.getElementById("filtro-borda-colecao")?.addEventListener("change", (e) => {
+    filtroBordaColecao = e.target.value;
+    renderColecao(app);
+  });
+
+  document.getElementById("btn-limpar-filtros-colecao")?.addEventListener("click", () => {
+    filtroAnimeColecao = "todos";
+    filtroBordaColecao = "todas";
+    buscaTextoColecao = "";
+    renderColecao(app);
+  });
+}
+
+function normalizarBuscaColecao(texto = "") {
+  return normalizarBuscaCatalogo(texto);
 }
 
 function traduzirStatusTroca(status) {
@@ -1849,7 +1983,7 @@ function renderListaTrocas(lista, tipo) {
       }
 
       return `
-        <div class="panel s" style="margin-bottom:14px" data-trade-card="${t.id}">
+        <div class="panel s" style="margin-bottom:14px">
           <div class="row" style="margin-bottom:10px">
             <b>${tipo === "recebidas" ? `De: ${t.fromUserName} (ID: ${t.fromPlayerId})` : `Para: ${t.toUserName} (ID: ${t.toPlayerId})`}</b>
             <span class="sp"></span>
@@ -1897,9 +2031,9 @@ function renderTrocas(app) {
 
     ${
       abaTrocas === "recebidas"
-        ? `<div class="panel" id="trocas-recebidas-panel">${renderListaTrocas(trocasRecebidas, "recebidas")}</div>`
+        ? `<div class="panel">${renderListaTrocas(trocasRecebidas, "recebidas")}</div>`
         : abaTrocas === "enviadas"
-        ? `<div class="panel" id="trocas-enviadas-panel">${renderListaTrocas(trocasEnviadas, "enviadas")}</div>`
+        ? `<div class="panel">${renderListaTrocas(trocasEnviadas, "enviadas")}</div>`
         : `
           <div class="panel">
             ${
@@ -1958,17 +2092,6 @@ function renderTrocas(app) {
         `
     }
   `;
-
-  const todasTrocas = [...trocasRecebidas, ...trocasEnviadas];
-  todasTrocas.forEach((t) => {
-    const cardEl = app.querySelector(`[data-trade-card="${t.id}"]`);
-    if (!cardEl) return;
-    const cartasDaTroca = [
-      ...obterCartasVisuaisDaTroca(t, "offered"),
-      ...obterCartasVisuaisDaTroca(t, "requested")
-    ];
-    vincularVisualizacaoCartas(cardEl, cartasDaTroca);
-  });
 
   document.getElementById("tab-proposta")?.addEventListener("click", () => {
     abaTrocas = "proposta";
