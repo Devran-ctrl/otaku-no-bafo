@@ -315,6 +315,76 @@ function mostrarToast(msg) {
   }, 2800);
 }
 
+function aplicarPlaceholdersEEnquadramentoAuth() {
+  const loginIdentificador = document.getElementById("login-identificador");
+  if (loginIdentificador) {
+    loginIdentificador.placeholder = "jogador ou jogador@email.com";
+  }
+
+  const cadastroNome = document.getElementById("auth-nome");
+  if (cadastroNome) {
+    cadastroNome.placeholder = "jogador";
+  }
+
+  const cadastroEmail = document.getElementById("auth-email");
+  if (cadastroEmail) {
+    cadastroEmail.placeholder = "jogador@email.com";
+  }
+
+  const telaAuth = document.getElementById("tela-auth");
+  if (telaAuth) {
+    telaAuth.querySelectorAll("input[placeholder]").forEach((inp) => {
+      const ph = inp.getAttribute("placeholder") || "";
+      if (/cristian|christian|devran/i.test(ph)) {
+        inp.setAttribute("placeholder", inp.type === "email" ? "jogador@email.com" : "jogador");
+      }
+    });
+  }
+}
+
+function atualizarEnquadramentoVisual() {
+  const dpr = window.devicePixelRatio || 1;
+  const largura = window.innerWidth || document.documentElement.clientWidth || 0;
+  const deveCompactarFundo = largura >= 1024 && dpr <= 1.1;
+
+  let styleEl = document.getElementById("otaku-enquadramento-estilo");
+  if (!styleEl) {
+    styleEl = document.createElement("style");
+    styleEl.id = "otaku-enquadramento-estilo";
+    document.head.appendChild(styleEl);
+  }
+
+  if (deveCompactarFundo) {
+    styleEl.textContent = `
+      #topo-jogo,
+      #app,
+      #tela-auth {
+        zoom: 1.25;
+      }
+      #app {
+        max-width: 1080px !important;
+        padding-top: 18px !important;
+        padding-bottom: 24px !important;
+      }
+      .grid {
+        gap: 16px !important;
+      }
+      .hero {
+        padding: 20px 22px !important;
+      }
+      .panel {
+        padding: 18px 20px !important;
+      }
+    `;
+  } else {
+    styleEl.textContent = `
+      #app {
+        max-width: 1140px !important;
+      }
+    `;
+  }
+}
+
 window.copiarMeuId = function copiarMeuId() {
   if (!perfilAtual?.playerId) return;
   navigator.clipboard?.writeText(perfilAtual.playerId).catch(() => {});
@@ -572,7 +642,11 @@ function normalizarBuscaCatalogo(texto = "") {
     .trim()
     .toLowerCase()
     .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "");
+    .replace(/[̀-ͯ]/g, "");
+}
+
+function normalizarBuscaColecao(texto = "") {
+  return normalizarBuscaCatalogo(texto);
 }
 
 function localizarCatalogoCard(carta = {}) {
@@ -604,6 +678,18 @@ function localizarCatalogoCard(carta = {}) {
     CATALOGO.find((item) => nomeBusca.includes(normalizarBuscaCatalogo(item.personagem))) ||
     null
   );
+}
+
+function obterAnimeResolvido(carta) {
+  const catItem = localizarCatalogoCard(carta);
+  if (carta?.anime && carta.anime !== "Anime") return String(carta.anime).trim();
+  if (catItem?.anime) return String(catItem.anime).trim();
+  return "Anime";
+}
+
+function obterPersonagemResolvido(carta) {
+  const catItem = localizarCatalogoCard(carta);
+  return String(carta?.personagem || catItem?.personagem || "Personagem").trim();
 }
 
 function serializarCartaParaTroca(carta) {
@@ -1552,7 +1638,7 @@ function renderSeletorCartaParaSlot(slots) {
         disponiveis.length === 0
           ? `<p class="sub">Nenhuma carta encontrada com esse filtro no seu inventário.</p>`
           : `
-            <div class="cards">
+            <div class="cards" id="seletor-slot-grid">
               ${disponiveis
                 .map((c) => {
                   const est = estimarPotencialCartaNoSlot(c, defAlvo.classe, bonusDupla);
@@ -1627,7 +1713,7 @@ function renderInicio(app) {
             ${criarBotaoDiscordHtml()}
           </div>
         </div>
-        <div class="fx">
+        <div class="fx" id="hero-destaque-box">
           <div class="sfx">BAFO!</div>
           <div class="tilt">
             ${destaque ? criarCardHtml(destaque) : `<div class="slot-empty" style="width:185px;color:var(--ink);background:var(--paper)">Sem cartas ainda</div>`}
@@ -1635,7 +1721,7 @@ function renderInicio(app) {
         </div>
       </div>
 
-      <div class="panel c">
+      <div class="panel c" id="bloco-time-container">
         <div class="row">
           <div>
             <h2>Seu Time (${ocupados}/6)</h2>
@@ -1668,6 +1754,8 @@ function renderInicio(app) {
   `;
 
   vincularEventosDiscord(app);
+  vincularVisualizacaoCartas(document.getElementById("hero-destaque-box"), minhasCartas);
+  vincularVisualizacaoCartas(document.getElementById("bloco-time-container"), minhasCartas);
   document.getElementById("btn-coletar-time")?.addEventListener("click", coletarRyousTime);
   document.getElementById("btn-cancelar-slot")?.addEventListener("click", () => {
     slotAtivoSelecao = null;
@@ -1762,18 +1850,6 @@ function renderPacotes(app) {
   document.getElementById("btn-pacote-premium")?.addEventListener("click", () => {
     abrirPacoteFirestore("premium", 3, PRECO_PACOTE_PREMIUM);
   });
-}
-
-function obterAnimeResolvido(carta) {
-  const catItem = localizarCatalogoCard(carta);
-  if (carta?.anime && carta.anime !== "Anime") return String(carta.anime).trim();
-  if (catItem?.anime) return String(catItem.anime).trim();
-  return "Anime";
-}
-
-function obterPersonagemResolvido(carta) {
-  const catItem = localizarCatalogoCard(carta);
-  return String(carta?.personagem || catItem?.personagem || "Personagem").trim();
 }
 
 function renderColecao(app) {
@@ -1927,10 +2003,6 @@ function renderColecao(app) {
   });
 }
 
-function normalizarBuscaColecao(texto = "") {
-  return normalizarBuscaCatalogo(texto);
-}
-
 function traduzirStatusTroca(status) {
   if (status === "pending") return "Pendente";
   if (status === "accepted") return "Aceita";
@@ -1983,7 +2055,7 @@ function renderListaTrocas(lista, tipo) {
       }
 
       return `
-        <div class="panel s" style="margin-bottom:14px">
+        <div class="panel s" style="margin-bottom:14px" data-trade-card="${t.id}">
           <div class="row" style="margin-bottom:10px">
             <b>${tipo === "recebidas" ? `De: ${t.fromUserName} (ID: ${t.fromPlayerId})` : `Para: ${t.toUserName} (ID: ${t.toPlayerId})`}</b>
             <span class="sp"></span>
@@ -2031,9 +2103,9 @@ function renderTrocas(app) {
 
     ${
       abaTrocas === "recebidas"
-        ? `<div class="panel">${renderListaTrocas(trocasRecebidas, "recebidas")}</div>`
+        ? `<div class="panel" id="trocas-recebidas-panel">${renderListaTrocas(trocasRecebidas, "recebidas")}</div>`
         : abaTrocas === "enviadas"
-        ? `<div class="panel">${renderListaTrocas(trocasEnviadas, "enviadas")}</div>`
+        ? `<div class="panel" id="trocas-enviadas-panel">${renderListaTrocas(trocasEnviadas, "enviadas")}</div>`
         : `
           <div class="panel">
             ${
@@ -2092,6 +2164,17 @@ function renderTrocas(app) {
         `
     }
   `;
+
+  const todasTrocas = [...trocasRecebidas, ...trocasEnviadas];
+  todasTrocas.forEach((t) => {
+    const cardEl = app.querySelector(`[data-trade-card="${t.id}"]`);
+    if (!cardEl) return;
+    const cartasDaTroca = [
+      ...obterCartasVisuaisDaTroca(t, "offered"),
+      ...obterCartasVisuaisDaTroca(t, "requested")
+    ];
+    vincularVisualizacaoCartas(cardEl, cartasDaTroca);
+  });
 
   document.getElementById("tab-proposta")?.addEventListener("click", () => {
     abaTrocas = "proposta";
@@ -2161,6 +2244,9 @@ function renderTrocas(app) {
 }
 
 function render() {
+  atualizarEnquadramentoVisual();
+  aplicarPlaceholdersEEnquadramentoAuth();
+
   const topo = document.getElementById("topo-jogo");
   const telaAuth = document.getElementById("tela-auth");
   const app = document.getElementById("app");
@@ -2205,6 +2291,8 @@ function alternarTelaAuth(tela) {
     viewCadastro?.classList.add("oculto");
     viewLogin?.classList.remove("oculto");
   }
+
+  aplicarPlaceholdersEEnquadramentoAuth();
 }
 
 async function resolverEmailParaLogin(identificador) {
@@ -2321,6 +2409,8 @@ document.getElementById("btn-cadastrar")?.addEventListener("click", async (e) =>
   }
 });
 
+window.addEventListener("resize", atualizarEnquadramentoVisual);
+
 window.addEventListener("hashchange", () => {
   if (usuarioAtual && perfilAtual) render();
 });
@@ -2331,6 +2421,9 @@ setInterval(() => {
     render();
   }
 }, 1000);
+
+atualizarEnquadramentoVisual();
+aplicarPlaceholdersEEnquadramentoAuth();
 
 onAuthStateChanged(auth, async (user) => {
   if (carregandoSessao) return;
