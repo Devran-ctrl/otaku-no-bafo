@@ -198,11 +198,34 @@ function obterIdsNoTime(perfil = perfilAtual) {
   return new Set(Object.values(slots).filter(Boolean));
 }
 
-function resolverImagemLocalCatalogo(imgUrl = "", charId = "") {
+function resolverImagemLocalCatalogo(imgUrl = "", charId = "", personagem = "", anime = "") {
   const raw = String(imgUrl || "").trim();
+  const idNorm = normalizarBuscaCatalogo(charId);
+  const aliasId = ALIAS_ID_CATALOGO[idNorm] || idNorm;
+  if (aliasId) {
+    const porId = CATALOGO.find((item) => normalizarBuscaCatalogo(item.id) === aliasId);
+    if (porId?.imagem) return porId.imagem;
+  }
+  const nomeNorm = normalizarBuscaCatalogo(personagem);
+  const animeNorm = normalizarBuscaCatalogo(anime && anime !== "Anime" ? anime : "");
+  if (nomeNorm) {
+    const aliasNome = ALIAS_ID_CATALOGO[nomeNorm];
+    if (aliasNome) {
+      const porAlias = CATALOGO.find((item) => normalizarBuscaCatalogo(item.id) === aliasNome);
+      if (porAlias?.imagem) return porAlias.imagem;
+    }
+    if (animeNorm) {
+      const porNomeEAnime = CATALOGO.find(
+        (item) =>
+          normalizarBuscaCatalogo(item.personagem) === nomeNorm &&
+          normalizarBuscaCatalogo(item.anime) === animeNorm
+      );
+      if (porNomeEAnime?.imagem) return porNomeEAnime.imagem;
+    }
+    const porNome = CATALOGO.find((item) => normalizarBuscaCatalogo(item.personagem) === nomeNorm);
+    if (porNome?.imagem) return porNome.imagem;
+  }
   if (raw.startsWith("./assets/")) return raw;
-  const aliasId = ALIAS_ID_CATALOGO[normalizarBuscaCatalogo(charId)];
-  if (aliasId) return `./assets/cards/${aliasId}.png`;
   if (!raw || raw.startsWith("http://") || raw.startsWith("https://")) {
     return "";
   }
@@ -563,6 +586,15 @@ function localizarCatalogoCard(carta = {}) {
     const porAlias = CATALOGO.find((item) => normalizarBuscaCatalogo(item.id) === aliasNome);
     if (porAlias) return porAlias;
   }
+  const animeBusca = normalizarBuscaCatalogo(carta.anime && carta.anime !== "Anime" ? carta.anime : "");
+  if (animeBusca) {
+    const porNomeEAnime = CATALOGO.find(
+      (item) =>
+        normalizarBuscaCatalogo(item.personagem) === nomeBusca &&
+        normalizarBuscaCatalogo(item.anime) === animeBusca
+    );
+    if (porNomeEAnime) return porNomeEAnime;
+  }
   return (
     CATALOGO.find((item) => normalizarBuscaCatalogo(item.personagem) === nomeBusca) ||
     CATALOGO.find((item) => normalizarBuscaCatalogo(item.personagem).includes(nomeBusca)) ||
@@ -626,11 +658,15 @@ function criarCardHtml(carta, extraClasses = "") {
 
   const imagemCatalogoLocal = resolverImagemLocalCatalogo(
     catalogoItem?.imagem,
-    catalogoItem?.id || carta.characterId
+    catalogoItem?.id || carta.characterId,
+    catalogoItem?.personagem || personagemFinal,
+    catalogoItem?.anime || animeFinal
   );
   const imagemCartaLocal = resolverImagemLocalCatalogo(
     carta.imagem,
-    carta.characterId || catalogoItem?.id
+    carta.characterId || catalogoItem?.id,
+    personagemFinal,
+    animeFinal
   );
   const imagemValida =
     imagemCatalogoLocal ||
