@@ -18,57 +18,12 @@ import {
   serverTimestamp
 } from "https://www.gstatic.com/firebasejs/11.6.0/firebase-firestore.js";
 
-const TRINTA_MINUTOS_MS = 30 * 60 * 1000;
 const UMA_HORA_MS = 60 * 60 * 1000;
+const TRINTA_MINUTOS_MS = 30 * 60 * 1000;
 const CACHE_CATALOGO_KEY = "otaku_bafo_catalogo_local_v1";
-
-// Substitua pelo link de convite do servidor Discord do jogo quando estiver pronto
-const LINK_DISCORD_JOGO = "#discord-pendente";
 
 const PRECO_PACOTE_CLASSICO = 130;
 const PRECO_PACOTE_PREMIUM = 350;
-
-const CLASSES_INFO = {
-  tanque: { label: "Tanque", icone: "🛡️" },
-  atacante: { label: "Atacante", icone: "⚔️" },
-  suporte: { label: "Suporte", icone: "⭐" }
-};
-
-const SLOTS_TIME_DEF = [
-  { key: "tanque1", classe: "tanque", titulo: "Tanque 1" },
-  { key: "tanque2", classe: "tanque", titulo: "Tanque 2" },
-  { key: "atacante1", classe: "atacante", titulo: "Atacante 1" },
-  { key: "atacante2", classe: "atacante", titulo: "Atacante 2" },
-  { key: "suporte1", classe: "suporte", titulo: "Suporte 1" },
-  { key: "suporte2", classe: "suporte", titulo: "Suporte 2" }
-];
-
-const FAIXAS_POR_ESTRELA = {
-  1: {
-    minima: [1, 5],
-    media: [6, 10],
-    maxima: [11, 16],
-    chanceMaximaIdeal: 0.22,
-    chanceMaximaFora: 0.10,
-    multEstrela: 1.0
-  },
-  2: {
-    minima: [1, 10],
-    media: [11, 20],
-    maxima: [21, 32],
-    chanceMaximaIdeal: 0.34,
-    chanceMaximaFora: 0.14,
-    multEstrela: 1.12
-  },
-  3: {
-    minima: [1, 18],
-    media: [19, 35],
-    maxima: [36, 55],
-    chanceMaximaIdeal: 0.52,
-    chanceMaximaFora: 0.18,
-    multEstrela: 1.22
-  }
-};
 
 const EMAILS_SEM_LIMITE = new Set([
   "cristianerlon@gmail.com"
@@ -79,6 +34,39 @@ function ehContaSemLimite() {
   return Boolean(email && EMAILS_SEM_LIMITE.has(email));
 }
 
+const SLOTS_TIME_DEF = [
+  { key: "atacante1", titulo: "Slot 1 • Atacante", classe: "atacante", icone: "⚔️" },
+  { key: "atacante2", titulo: "Slot 2 • Atacante", classe: "atacante", icone: "⚔️" },
+  { key: "defensor1", titulo: "Slot 3 • Defensor", classe: "defensor", icone: "🛡️" },
+  { key: "defensor2", titulo: "Slot 4 • Defensor", classe: "defensor", icone: "🛡️" },
+  { key: "suporte1", titulo: "Slot 5 • Suporte", classe: "suporte", icone: "✨" },
+  { key: "suporte2", titulo: "Slot 6 • Suporte", classe: "suporte", icone: "✨" }
+];
+
+const CLASSES_INFO = {
+  atacante: {
+    label: "Atacante",
+    icone: "⚔️",
+    baseMin: 8,
+    baseMax: 24,
+    descricao: "Alto potencial de picos; ganha bônus quando há dupla da classe no time."
+  },
+  defensor: {
+    label: "Defensor",
+    icone: "🛡️",
+    baseMin: 11,
+    baseMax: 19,
+    descricao: "Geração estável e consistente a cada hora com menor variação."
+  },
+  suporte: {
+    label: "Suporte",
+    icone: "✨",
+    baseMin: 9,
+    baseMax: 22,
+    descricao: "Aumenta a chance máxima de sorteios altos e fortalece sinergias da equipe."
+  }
+};
+
 const CATALOGO_RESERVA = [
   {
     id: "luffy",
@@ -88,8 +76,7 @@ const CATALOGO_RESERVA = [
     classe: "atacante",
     pesoClassico: 8,
     pesoPremium: 20,
-    cor: "#facc15",
-    hue: 48,
+    hue: 45,
     imagem: "https://s4.anilist.co/file/anilistcdn/character/large/b40-MN0L1S4v0p7n.png"
   },
   {
@@ -100,8 +87,7 @@ const CATALOGO_RESERVA = [
     classe: "atacante",
     pesoClassico: 8,
     pesoPremium: 20,
-    cor: "#fb923c",
-    hue: 24,
+    hue: 28,
     imagem: "https://s4.anilist.co/file/anilistcdn/character/large/b17-I7eW4b2x8Z1k.png"
   },
   {
@@ -112,8 +98,7 @@ const CATALOGO_RESERVA = [
     classe: "suporte",
     pesoClassico: 10,
     pesoPremium: 22,
-    cor: "#38bdf8",
-    hue: 199,
+    hue: 200,
     imagem: "https://s4.anilist.co/file/anilistcdn/character/large/b176754-2kG8p9L1m3n4.jpg"
   },
   {
@@ -121,11 +106,10 @@ const CATALOGO_RESERVA = [
     anime: "Chainsaw Man",
     personagem: "Kobeni Higashiyama",
     raridade: "comum",
-    classe: "tanque",
+    classe: "defensor",
     pesoClassico: 18,
     pesoPremium: 12,
-    cor: "#c084fc",
-    hue: 271,
+    hue: 270,
     imagem: "https://s4.anilist.co/file/anilistcdn/character/large/b137010-6xP2v9K4m7n1.png"
   },
   {
@@ -136,91 +120,59 @@ const CATALOGO_RESERVA = [
     classe: "suporte",
     pesoClassico: 18,
     pesoPremium: 12,
-    cor: "#f97316",
-    hue: 20,
+    hue: 24,
     imagem: "https://s4.anilist.co/file/anilistcdn/character/large/b2462-8wM4n2L9p5q1.jpg"
   }
 ];
 
-let CATALOGO = [...CATALOGO_RESERVA];
-let usuarioAtual = null;
-let perfilAtual = null;
-let minhasCartas = [];
-let jogadorAlvo = null;
-let cartasAlvo = [];
-let trocasRecebidas = [];
-let trocasEnviadas = [];
-let ofertadasIds = new Set();
-let solicitadasIds = new Set();
-let contrapropostaOrigemId = null;
-let abaTrocas = "proposta";
-let slotAtivoSelecao = null;
-let filtroClasseSlot = "todas";
-let ordenacaoEstrelasSlot = "padrao";
-let ultimoResultadoColeta = null;
-let carregandoSessao = false;
-
-const ultimoPrintCache = new Map();
-const fallbackImagemCache = new Map();
-
 function criarBotaoDiscordHtml(extraStyle = "") {
-  const temLinkConfigurado =
-    typeof LINK_DISCORD_JOGO === "string" &&
-    /^https?:\/\//i.test(LINK_DISCORD_JOGO.trim());
-
-  if (temLinkConfigurado) {
-    return `
-      <a
-        class="btn w btn-discord-jogo"
-        href="${LINK_DISCORD_JOGO.trim()}"
-        target="_blank"
-        rel="noopener noreferrer"
-        style="text-decoration:none;${extraStyle}"
-      >
-        Discord do Jogo
-      </a>
-    `;
-  }
-
   return `
     <button
       type="button"
-      class="btn w btn-discord-jogo"
-      data-discord-pendente="1"
-      style="${extraStyle}"
+      class="btn w sm btn-discord-convite"
+      style="background:#5865F2;color:#ffffff;border-color:#171526;${extraStyle}"
+      title="Entrar na comunidade do Discord"
     >
-      Discord do Jogo
+      <svg width="16" height="16" viewBox="0 0 127.14 96.36" fill="currentColor" aria-hidden="true">
+        <path d="M107.7,8.07A105.15,105.15,0,0,0,81.47,0a72.06,72.06,0,0,0-3.36,6.83A97.68,97.68,0,0,0,49,6.83,72.37,72.37,0,0,0,45.64,0,105.89,105.89,0,0,0,19.39,8.09C2.79,32.65-1.71,56.6.54,80.21h0A105.73,105.73,0,0,0,32.71,96.36,77.7,77.7,0,0,0,39.6,85.25a68.42,68.42,0,0,1-10.85-5.18c.91-.66,1.8-1.34,2.66-2a75.57,75.57,0,0,0,64.32,0c.87.71,1.76,1.39,2.66,2a68.68,68.68,0,0,1-10.87,5.19,77,77,0,0,0,6.89,11.1A105.25,105.25,0,0,0,126.6,80.22h0C129.24,52.84,122.09,29.11,107.7,8.07ZM42.45,65.69C36.18,65.69,31,60,31,53s5-12.74,11.43-12.74S54,46,53.89,53,48.84,65.69,42.45,65.69Zm42.24,0C78.41,65.69,73.25,60,73.25,53s5-12.74,11.44-12.74S96.23,46,96.12,53,91.08,65.69,84.69,65.69Z"/>
+      </svg>
+      <span>Discord</span>
     </button>
   `;
 }
 
 function vincularEventosDiscord(container = document) {
-  container.querySelectorAll("[data-discord-pendente]").forEach((btn) => {
-    if (btn.dataset.discordBound) return;
+  container.querySelectorAll(".btn-discord-convite").forEach((btn) => {
+    if (btn.dataset.discordBound === "1") return;
     btn.dataset.discordBound = "1";
     btn.addEventListener("click", () => {
-      mostrarToast("Adicione o link do convite do Discord em LINK_DISCORD_JOGO no app.js.");
+      mostrarToast("Comunidade Discord em breve! Fique ligado nas novidades.");
     });
   });
 }
 
 function normalizarClasse(classe, characterId = "") {
-  if (classe && CLASSES_INFO[classe]) return classe;
-  const item = CATALOGO.find((c) => c.id === characterId);
-  if (item?.classe && CLASSES_INFO[item.classe]) return item.classe;
-  const lista = ["tanque", "atacante", "suporte"];
-  let hash = 0;
-  const str = String(characterId || "carta");
-  for (let i = 0; i < str.length; i++) hash = (hash + str.charCodeAt(i) * (i + 1)) % 997;
-  return lista[hash % lista.length];
+  const c = String(classe || "").toLowerCase().trim();
+  if (c === "atacante" || c === "atk" || c === "ataque" || c === "dps") return "atacante";
+  if (c === "defensor" || c === "def" || c === "defesa" || c === "tank") return "defensor";
+  if (c === "suporte" || c === "sup" || c === "support" || c === "heal") return "suporte";
+
+  const id = String(characterId || "").toLowerCase();
+  if (id.includes("luffy") || id.includes("naruto") || id.includes("ichigo") || id.includes("goku")) {
+    return "atacante";
+  }
+  if (id.includes("kobeni") || id.includes("shield") || id.includes("mash")) {
+    return "defensor";
+  }
+  return "suporte";
 }
 
 function criarTimeSlotsVazio() {
   return {
-    tanque1: null,
-    tanque2: null,
     atacante1: null,
     atacante2: null,
+    defensor1: null,
+    defensor2: null,
     suporte1: null,
     suporte2: null
   };
@@ -228,18 +180,21 @@ function criarTimeSlotsVazio() {
 
 function obterTimeSlots(perfil = perfilAtual) {
   const base = criarTimeSlotsVazio();
-  if (!perfil) return base;
-
-  if (perfil.timeSlots && typeof perfil.timeSlots === "object") {
+  const bruto = perfil?.timeSlots;
+  if (bruto && typeof bruto === "object") {
     for (const def of SLOTS_TIME_DEF) {
-      base[def.key] = perfil.timeSlots[def.key] || null;
+      if (typeof bruto[def.key] === "string" && bruto[def.key].trim()) {
+        base[def.key] = bruto[def.key].trim();
+      }
     }
     return base;
   }
 
-  if (Array.isArray(perfil.vitrineIds)) {
-    perfil.vitrineIds.slice(0, 6).forEach((cardId, idx) => {
-      if (SLOTS_TIME_DEF[idx]) base[SLOTS_TIME_DEF[idx].key] = cardId;
+  if (Array.isArray(perfil?.vitrineIds)) {
+    perfil.vitrineIds.slice(0, 6).forEach((id, idx) => {
+      if (SLOTS_TIME_DEF[idx] && typeof id === "string" && id.trim()) {
+        base[SLOTS_TIME_DEF[idx].key] = id.trim();
+      }
     });
   }
   return base;
@@ -247,7 +202,7 @@ function obterTimeSlots(perfil = perfilAtual) {
 
 function obterIdsNoTime(perfil = perfilAtual) {
   const slots = obterTimeSlots(perfil);
-  return Object.values(slots).filter(Boolean);
+  return new Set(Object.values(slots).filter(Boolean));
 }
 
 async function carregarCatalogoAmplo() {
@@ -256,7 +211,15 @@ async function carregarCatalogoAmplo() {
     if (resp.ok) {
       const dados = await resp.json();
       if (Array.isArray(dados) && dados.length > 0) {
-        CATALOGO = dados.filter((item) => item && item.id && item.personagem && item.imagem);
+        const validos = dados.filter((item) => item && item.id && item.personagem && item.imagem);
+        const mapa = new Map(CATALOGO_RESERVA.map((item) => [item.id, item]));
+        validos.forEach((item) => {
+          mapa.set(item.id, {
+            ...item,
+            classe: normalizarClasse(item.classe, item.id)
+          });
+        });
+        CATALOGO = Array.from(mapa.values());
         try {
           sessionStorage.setItem(CACHE_CATALOGO_KEY, JSON.stringify(CATALOGO));
         } catch (_) {}
@@ -264,7 +227,7 @@ async function carregarCatalogoAmplo() {
       }
     }
   } catch (err) {
-    console.warn("Não foi possível ler ./data/catalogo.json, tentando cache/reserva:", err);
+    console.warn("Não foi possível ler ./data/catalogo.json, usando cache/reserva:", err);
   }
 
   try {
@@ -272,7 +235,10 @@ async function carregarCatalogoAmplo() {
     if (cachedRaw) {
       const parsed = JSON.parse(cachedRaw);
       if (Array.isArray(parsed) && parsed.length > 0) {
-        CATALOGO = parsed;
+        CATALOGO = parsed.map((item) => ({
+          ...item,
+          classe: normalizarClasse(item.classe, item.id)
+        }));
         return;
       }
     }
@@ -281,27 +247,53 @@ async function carregarCatalogoAmplo() {
   CATALOGO = [...CATALOGO_RESERVA];
 }
 
+let CATALOGO = [...CATALOGO_RESERVA];
+let usuarioAtual = null;
+let perfilAtual = null;
+let minhasCartas = [];
+let jogadorAlvo = null;
+let cartasAlvo = [];
+let ofertadasIds = new Set();
+let solicitadasIds = new Set();
+let contrapropostaOrigemId = null;
+let trocasRecebidas = [];
+let trocasEnviadas = [];
+let abaTrocas = "proposta";
+let carregandoSessao = false;
+let slotAtivoSelecao = null;
+let filtroClasseSlot = "todas";
+let ordenacaoEstrelasSlot = "padrao";
+let ultimoResultadoColeta = null;
+
+const ultimoPrintCache = new Map();
+const fallbackImagemCache = new Map();
+
 function mostrarToast(msg) {
-  const toast = document.getElementById("toast");
-  if (!toast) return;
+  let toast = document.getElementById("toast");
+  if (!toast) {
+    toast = document.createElement("div");
+    toast.id = "toast";
+    toast.className = "toast";
+    document.body.appendChild(toast);
+  }
   toast.textContent = msg;
-  toast.style.display = "block";
+  toast.classList.add("on");
   clearTimeout(mostrarToast._timer);
   mostrarToast._timer = setTimeout(() => {
-    toast.style.display = "none";
-  }, 2600);
+    toast.classList.remove("on");
+  }, 2800);
 }
 
 window.copiarMeuId = function copiarMeuId() {
-  const id = perfilAtual?.playerId;
-  if (!id) return;
-  navigator.clipboard?.writeText(id).catch(() => {});
-  mostrarToast(`ID ${id} copiado!`);
+  if (!perfilAtual?.playerId) return;
+  navigator.clipboard?.writeText(perfilAtual.playerId).catch(() => {});
+  mostrarToast(`ID ${perfilAtual.playerId} copiado!`);
 };
 
 window.sairConta = async function sairConta() {
   try {
     await signOut(auth);
+    window.location.hash = "#inicio";
   } catch (err) {
     console.error("Erro ao sair:", err);
     mostrarToast("Não foi possível sair da conta.");
@@ -325,13 +317,11 @@ function saudacaoPorHora() {
 }
 
 function sortearClasseCarta(itemCatalogo = null) {
-  if (itemCatalogo?.classe && CLASSES_INFO[itemCatalogo.classe]) {
-    return itemCatalogo.classe;
+  if (itemCatalogo?.classe) {
+    return normalizarClasse(itemCatalogo.classe, itemCatalogo.id);
   }
-  const r = Math.random();
-  if (r < 1 / 3) return "tanque";
-  if (r < 2 / 3) return "atacante";
-  return "suporte";
+  const classes = ["atacante", "defensor", "suporte"];
+  return classes[Math.floor(Math.random() * classes.length)];
 }
 
 function sortearBorda(tipoPacote) {
@@ -372,10 +362,16 @@ function sortearCartasPacote(tipoPacote, quantidade) {
     let pool = CATALOGO.filter((item) => !idsNoPacote.has(item.id));
     if (pool.length === 0) pool = [...CATALOGO];
 
-    const ponderados = pool.map((item) => ({
-      item,
-      peso: 1
-    }));
+    const ponderados = pool.map((item) => {
+      const pesoBase =
+        tipoPacote === "premium"
+          ? Number(item.pesoPremium) || 10
+          : Number(item.pesoClassico) || 10;
+      return {
+        item,
+        peso: Math.max(1, pesoBase)
+      };
+    });
 
     const escolhido = sortearItemPonderado(ponderados, (p) => p.peso).item;
     idsNoPacote.add(escolhido.id);
@@ -391,117 +387,94 @@ function sortearCartasPacote(tipoPacote, quantidade) {
 }
 
 function rolarIntervaloComVies(min, max, vies = 1) {
-  if (max <= min) return min;
+  const lo = Math.min(min, max);
+  const hi = Math.max(min, max);
+  if (lo === hi) return lo;
   const u = Math.random();
-  const ajustado = Math.pow(u, 1 / Math.max(0.25, vies));
-  return Math.round(min + ajustado * (max - min));
+  const curvo = vies >= 0 ? Math.pow(u, 1 / (1 + vies * 0.45)) : 1 - Math.pow(1 - u, 1 / (1 + Math.abs(vies) * 0.45));
+  return Math.round(lo + (hi - lo) * curvo);
 }
 
 function calcularBonusDuplaSlot(slots, classeSlot) {
-  const keysDaClasse = SLOTS_TIME_DEF.filter((s) => s.classe === classeSlot).map((s) => s.key);
-  let encaixesIdeais = 0;
-  for (const k of keysDaClasse) {
-    const cardId = slots[k];
-    if (!cardId) continue;
-    const carta = minhasCartas.find((c) => c.id === cardId);
-    if (carta && normalizarClasse(carta.classe, carta.characterId) === classeSlot) {
-      encaixesIdeais += 1;
-    }
-  }
-  return encaixesIdeais === 2 ? 0.04 : 0;
+  const defsMesmaClasse = SLOTS_TIME_DEF.filter((d) => d.classe === classeSlot);
+  if (defsMesmaClasse.length < 2) return 0;
+  const preenchidos = defsMesmaClasse.filter((d) => Boolean(slots[d.key])).length;
+  return preenchidos >= 2 ? 4 : 0;
 }
 
 function simularRolagemCartaNoSlot(carta, classeSlot, bonusExtra = 0) {
-  const estrelas = Math.min(3, Math.max(1, Number(carta?.borda) || 1));
-  const config = FAIXAS_POR_ESTRELA[estrelas];
+  const nivel = Math.min(3, Math.max(1, Number(carta?.borda) || 1));
   const classeCarta = normalizarClasse(carta?.classe, carta?.characterId);
-  const noSlotIdeal = classeCarta === classeSlot;
+  const infoSlot = CLASSES_INFO[classeSlot] || CLASSES_INFO.atacante;
 
-  const baseChanceMax = noSlotIdeal ? config.chanceMaximaIdeal : config.chanceMaximaFora;
-  const chanceMaxima = Math.min(0.90, Math.max(0.05, baseChanceMax + bonusExtra));
+  const multEstrela = nivel === 3 ? 1.55 : nivel === 2 ? 1.25 : 1.0;
+  const afinidadeClasse = classeCarta === classeSlot ? 1.2 : 0.85;
+  const fator = multEstrela * afinidadeClasse;
 
-  const restante = 1 - chanceMaxima;
-  const proporcaoMedia = noSlotIdeal ? 0.65 : 0.30;
-  const chanceMedia = restante * proporcaoMedia;
+  const minRol = Math.max(1, Math.round(infoSlot.baseMin * fator + bonusExtra * 0.5));
+  const maxRol = Math.max(minRol + 2, Math.round(infoSlot.baseMax * fator + bonusExtra));
 
-  const r = Math.random();
-  let faixaEscolhida = "minima";
-  let intervalo = config.minima;
+  let vies = 0;
+  if (classeSlot === "atacante") vies = 0.8;
+  else if (classeSlot === "defensor") vies = -0.6;
+  else if (classeSlot === "suporte") vies = 1.1;
 
-  if (r < chanceMaxima) {
-    faixaEscolhida = "maxima";
-    intervalo = config.maxima;
-  } else if (r < chanceMaxima + chanceMedia) {
-    faixaEscolhida = "media";
-    intervalo = config.media;
-  }
-
-  const viesDado = noSlotIdeal ? 1.35 : 0.75;
-  const valorBaseRolado = rolarIntervaloComVies(intervalo[0], intervalo[1], viesDado);
-
-  const multSlot = noSlotIdeal ? 1.08 : 0.85;
-  const ryous = Math.max(1, Math.round(valorBaseRolado * config.multEstrela * multSlot));
+  const ryous = rolarIntervaloComVies(minRol, maxRol, vies);
+  const chanceMaximaPercent = Math.min(
+    95,
+    Math.round((nivel * 18 + (classeCarta === classeSlot ? 22 : 6) + bonusExtra * 3))
+  );
 
   return {
     ryous,
-    faixa: faixaEscolhida,
-    noSlotIdeal,
-    chanceMaximaPercent: Math.round(chanceMaxima * 100),
-    valorBaseRolado
+    minRol,
+    maxRol,
+    faixa: `${minRol}–${maxRol}`,
+    chanceMaximaPercent,
+    afinidade: classeCarta === classeSlot ? "Sinergia (120%)" : "Fora da classe (85%)"
   };
 }
 
 function estimarPotencialCartaNoSlot(carta, classeSlot, bonusExtra = 0) {
-  const estrelas = Math.min(3, Math.max(1, Number(carta?.borda) || 1));
-  const config = FAIXAS_POR_ESTRELA[estrelas];
-  const classeCarta = normalizarClasse(carta?.classe, carta?.characterId);
-  const noSlotIdeal = classeCarta === classeSlot;
-
-  const baseChanceMax = noSlotIdeal ? config.chanceMaximaIdeal : config.chanceMaximaFora;
-  const chanceMaxima = Math.min(0.90, Math.max(0.05, baseChanceMax + bonusExtra));
-  const multTotal = config.multEstrela * (noSlotIdeal ? 1.08 : 0.85);
-
-  const minEstimado = Math.max(1, Math.round(config.minima[0] * multTotal));
-  const maxEstimado = Math.max(minEstimado, Math.round(config.maxima[1] * multTotal));
-
+  const sim = simularRolagemCartaNoSlot(carta, classeSlot, bonusExtra);
   return {
-    noSlotIdeal,
-    chanceMaximaPercent: Math.round(chanceMaxima * 100),
-    minEstimado,
-    maxEstimado
+    ...sim,
+    mediaEstimada: Math.round((sim.minRol + sim.maxRol) / 2)
   };
 }
 
 function calcularCiclosCompletosHora() {
-  if (!perfilAtual) return { ciclos: 0, restanteMs: UMA_HORA_MS };
-  const ultima = perfilAtual.ultimaColetaVitrine || perfilAtual.ultimoResgateGratis || Date.now();
-  const decorrido = Math.max(0, Date.now() - ultima);
+  const agora = Date.now();
+  const baseTempo = Number(perfilAtual?.ultimaColetaVitrine || perfilAtual?.criadoEm || agora);
+  const decorrido = Math.max(0, agora - baseTempo);
   const ciclos = Math.floor(decorrido / UMA_HORA_MS);
-  const restanteMs = UMA_HORA_MS - (decorrido % UMA_HORA_MS);
-  return { ciclos, restanteMs };
+  const restanteMs = ciclos > 0 ? 0 : Math.max(0, UMA_HORA_MS - (decorrido % UMA_HORA_MS));
+  return { ciclos, restanteMs, decorrido };
 }
 
 function estimarFaixaTimePorHora() {
   const slots = obterTimeSlots(perfilAtual);
   let minTotal = 0;
   let maxTotal = 0;
+  let escaladas = 0;
 
   for (const def of SLOTS_TIME_DEF) {
     const cardId = slots[def.key];
     if (!cardId) continue;
     const carta = minhasCartas.find((c) => c.id === cardId);
     if (!carta) continue;
+    escaladas++;
     const bonusDupla = calcularBonusDuplaSlot(slots, def.classe);
     const est = estimarPotencialCartaNoSlot(carta, def.classe, bonusDupla);
-    minTotal += est.minEstimado;
-    maxTotal += est.maxEstimado;
+    minTotal += est.minRol;
+    maxTotal += est.maxRol;
   }
 
-  return { minTotal, maxTotal };
+  return { minTotal, maxTotal, escaladas };
 }
 
 function formatarDuracao(ms) {
-  const totalSeg = Math.max(0, Math.ceil(ms / 1000));
+  const totalSeg = Math.max(0, Math.floor(ms / 1000));
   const min = Math.floor(totalSeg / 60);
   const seg = totalSeg % 60;
   return `${String(min).padStart(2, "0")}:${String(seg).padStart(2, "0")}`;
@@ -557,15 +530,39 @@ function formatarPrint(printNum) {
   return `#${String(num).padStart(2, "0")}`;
 }
 
+function normalizarBuscaCatalogo(texto = "") {
+  return String(texto || "")
+    .trim()
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "");
+}
+
+function localizarCatalogoCard(carta = {}) {
+  const idBusca = normalizarBuscaCatalogo(carta.characterId || carta.id || "");
+  if (idBusca) {
+    const porId = CATALOGO.find((item) => normalizarBuscaCatalogo(item.id) === idBusca);
+    if (porId) return porId;
+  }
+  const nomeBusca = normalizarBuscaCatalogo(carta.personagem || "");
+  if (!nomeBusca) return null;
+  return (
+    CATALOGO.find((item) => normalizarBuscaCatalogo(item.personagem) === nomeBusca) ||
+    CATALOGO.find((item) => normalizarBuscaCatalogo(item.personagem).includes(nomeBusca)) ||
+    CATALOGO.find((item) => nomeBusca.includes(normalizarBuscaCatalogo(item.personagem))) ||
+    null
+  );
+}
+
 function serializarCartaParaTroca(carta) {
-  const catalogoItem = CATALOGO.find((item) => item.id === carta.characterId);
+  const catalogoItem = localizarCatalogoCard(carta);
   return {
     id: carta.id,
-    characterId: carta.characterId || "",
+    characterId: carta.characterId || catalogoItem?.id || "",
     personagem: carta.personagem || catalogoItem?.personagem || "Personagem",
     anime: carta.anime || catalogoItem?.anime || "Anime",
     raridade: carta.raridade || catalogoItem?.raridade || "comum",
-    classe: normalizarClasse(carta.classe, carta.characterId),
+    classe: normalizarClasse(carta.classe, carta.characterId || catalogoItem?.id),
     borda: Math.min(3, Math.max(1, Number(carta.borda) || 1)),
     print: Math.max(1, Number(carta.print) || 1),
     imagem: carta.imagem || catalogoItem?.imagem || "",
@@ -580,11 +577,7 @@ function reconstruirCartasDeResumo(resumoLista = [], prefixo = "resumo") {
     const matchPrint = str.match(/#(\d+)/);
     const printNum = matchPrint ? Number(matchPrint[1]) : 1;
     const nomeLimpo = str.replace(/\s*#\d+\s*$/, "").trim() || "Carta";
-    const encontrado = CATALOGO.find(
-      (item) =>
-        item.personagem.toLowerCase() === nomeLimpo.toLowerCase() ||
-        item.personagem.toLowerCase().includes(nomeLimpo.toLowerCase())
-    );
+    const encontrado = localizarCatalogoCard({ personagem: nomeLimpo });
     return {
       id: `${prefixo}-${idx}-${nomeLimpo}`,
       characterId: encontrado?.id || "",
@@ -601,13 +594,18 @@ function reconstruirCartasDeResumo(resumoLista = [], prefixo = "resumo") {
 }
 
 function criarCardHtml(carta, extraClasses = "") {
-  const catalogoItem = CATALOGO.find((item) => item.id === carta.characterId);
+  const catalogoItem = localizarCatalogoCard(carta);
+  const personagemFinal = carta.personagem || catalogoItem?.personagem || "Personagem";
+  const animeFinal =
+    carta.anime && carta.anime !== "Anime"
+      ? carta.anime
+      : catalogoItem?.anime || "Anime";
   const nivel = Math.min(3, Math.max(1, Number(carta.borda) || 1));
   const corBorda = nivel === 3 ? "#fde047" : nivel === 2 ? "#38bdf8" : "#94a3b8";
   const hue = carta.hue || catalogoItem?.hue || 210;
-  const classeKey = normalizarClasse(carta.classe, carta.characterId);
+  const classeKey = normalizarClasse(carta.classe, carta.characterId || catalogoItem?.id);
   const classeInfo = CLASSES_INFO[classeKey] || CLASSES_INFO.atacante;
-  const fallbackSrc = gerarImagemFallback(carta.personagem, carta.anime, corBorda);
+  const fallbackSrc = gerarImagemFallback(personagemFinal, animeFinal, corBorda);
   const imagemValida =
     catalogoItem?.imagem ||
     (carta.imagem && !carta.imagem.includes("placehold.co") && carta.imagem) ||
@@ -624,14 +622,14 @@ function criarCardHtml(carta, extraClasses = "") {
         <img
           class="card-art-img"
           src="${imagemValida}"
-          alt="${carta.personagem}"
+          alt="${personagemFinal}"
           onerror="if(this.src!==this.dataset.fb){this.src=this.dataset.fb}"
           data-fb="${fallbackSrc}"
         >
       </div>
       <div class="card-footer">
-        <div class="nm">${carta.personagem}</div>
-        <div class="anime-sub">${carta.anime}</div>
+        <div class="nm">${personagemFinal}</div>
+        <div class="anime-sub">${animeFinal}</div>
         <div class="st">${estrelas}</div>
       </div>
     </div>
@@ -643,44 +641,61 @@ async function garantirPerfilUsuario(user, nomeInformado = "") {
   const snap = await getDoc(userRef);
 
   if (!snap.exists()) {
-    const nomeFinal = nomeInformado.trim() || user.email?.split("@")[0] || "Jogador";
+    let playerId = gerarPlayerId();
+    for (let i = 0; i < 6; i++) {
+      const check = await getDocs(query(collection(db, "users"), where("playerId", "==", playerId)));
+      if (check.empty) break;
+      playerId = gerarPlayerId();
+    }
+
+    const agora = Date.now();
     const novoPerfil = {
       uid: user.uid,
-      playerId: gerarPlayerId(),
-      nome: nomeFinal,
-      nomeLower: nomeFinal.toLowerCase(),
-      email: user.email || "",
-      pontos: 150,
+      nome: (nomeInformado || user.displayName || user.email?.split("@")[0] || "Jogador").trim(),
+      email: (user.email || "").toLowerCase(),
+      playerId,
+      pontos: 250,
+      vitrineIds: [],
+      timeSlots: criarTimeSlotsVazio(),
+      ultimaColetaVitrine: agora,
       ultimoResgateGratis: 0,
-      ultimaColetaVitrine: Date.now(),
-      timeSlots: criarTimeSlotsVazio()
+      criadoEm: agora
     };
+
     await setDoc(userRef, novoPerfil);
+    perfilAtual = novoPerfil;
     return novoPerfil;
   }
 
   const dados = snap.data();
   const updates = {};
+
   if (!dados.playerId) {
-    dados.playerId = gerarPlayerId();
-    updates.playerId = dados.playerId;
+    updates.playerId = gerarPlayerId();
   }
-  if (!dados.nomeLower && dados.nome) {
-    dados.nomeLower = String(dados.nome).trim().toLowerCase();
-    updates.nomeLower = dados.nomeLower;
+  if (typeof dados.pontos !== "number") {
+    updates.pontos = 250;
   }
-  if (!dados.timeSlots) {
-    dados.timeSlots = obterTimeSlots(dados);
-    updates.timeSlots = dados.timeSlots;
+  if (!Array.isArray(dados.vitrineIds)) {
+    updates.vitrineIds = [];
+  }
+  if (!dados.timeSlots || typeof dados.timeSlots !== "object") {
+    updates.timeSlots = obterTimeSlots(dados);
   }
   if (!dados.ultimaColetaVitrine) {
-    dados.ultimaColetaVitrine = Date.now();
-    updates.ultimaColetaVitrine = dados.ultimaColetaVitrine;
+    updates.ultimaColetaVitrine = dados.criadoEm || Date.now();
   }
+
   if (Object.keys(updates).length > 0) {
     await updateDoc(userRef, updates);
   }
-  return dados;
+
+  perfilAtual = {
+    uid: user.uid,
+    ...dados,
+    ...updates
+  };
+  return perfilAtual;
 }
 
 async function carregarTrocasUsuario() {
@@ -690,40 +705,35 @@ async function carregarTrocasUsuario() {
     return;
   }
 
-  try {
-    const qRec = query(collection(db, "trades"), where("toUserId", "==", usuarioAtual.uid));
-    const qEnv = query(collection(db, "trades"), where("fromUserId", "==", usuarioAtual.uid));
+  const [snapRecebidas, snapEnviadas] = await Promise.all([
+    getDocs(query(collection(db, "trades"), where("toUserId", "==", usuarioAtual.uid))),
+    getDocs(query(collection(db, "trades"), where("fromUserId", "==", usuarioAtual.uid)))
+  ]);
 
-    const [snapRec, snapEnv] = await Promise.all([getDocs(qRec), getDocs(qEnv)]);
+  const ordenarPorDataDesc = (a, b) => {
+    const ta = a.createdAt?.toMillis ? a.createdAt.toMillis() : Number(a.createdAt || 0);
+    const tb = b.createdAt?.toMillis ? b.createdAt.toMillis() : Number(b.createdAt || 0);
+    return tb - ta;
+  };
 
-    const ordenarPorData = (a, b) => {
-      const ta = a.createdAt?.seconds ? a.createdAt.seconds * 1000 : Number(a.createdAt) || 0;
-      const tb = b.createdAt?.seconds ? b.createdAt.seconds * 1000 : Number(b.createdAt) || 0;
-      return tb - ta;
-    };
+  trocasRecebidas = snapRecebidas.docs
+    .map((d) => ({ id: d.id, ...d.data() }))
+    .sort(ordenarPorDataDesc);
 
-    trocasRecebidas = snapRec.docs
-      .map((d) => ({ id: d.id, ...d.data() }))
-      .sort(ordenarPorData);
-
-    trocasEnviadas = snapEnv.docs
-      .map((d) => ({ id: d.id, ...d.data() }))
-      .sort(ordenarPorData);
-  } catch (err) {
-    console.warn("Não foi possível carregar trocas:", err);
-    trocasRecebidas = [];
-    trocasEnviadas = [];
-  }
+  trocasEnviadas = snapEnviadas.docs
+    .map((d) => ({ id: d.id, ...d.data() }))
+    .sort(ordenarPorDataDesc);
 }
 
 async function carregarDadosJogo() {
   if (!usuarioAtual) return;
-  await carregarCatalogoAmplo();
-  perfilAtual = await garantirPerfilUsuario(usuarioAtual);
 
-  const qMinhas = query(collection(db, "cards"), where("ownerId", "==", usuarioAtual.uid));
-  const snapMinhas = await getDocs(qMinhas);
-  minhasCartas = snapMinhas.docs.map((d) => {
+  await carregarCatalogoAmplo();
+  await garantirPerfilUsuario(usuarioAtual);
+
+  const qCartas = query(collection(db, "cards"), where("ownerId", "==", usuarioAtual.uid));
+  const snapCartas = await getDocs(qCartas);
+  minhasCartas = snapCartas.docs.map((d) => {
     const data = d.data();
     return {
       id: d.id,
@@ -732,49 +742,68 @@ async function carregarDadosJogo() {
     };
   });
 
-  const slots = obterTimeSlots(perfilAtual);
-  const idsValidos = new Set(minhasCartas.map((c) => c.id));
-  let alterouSlot = false;
+  const idsNoTime = obterIdsNoTime(perfilAtual);
+  const slotsAtuais = obterTimeSlots(perfilAtual);
+  let slotsAlterados = false;
   for (const def of SLOTS_TIME_DEF) {
-    if (slots[def.key] && !idsValidos.has(slots[def.key])) {
-      slots[def.key] = null;
-      alterouSlot = true;
+    const cid = slotsAtuais[def.key];
+    if (cid && !minhasCartas.some((c) => c.id === cid)) {
+      slotsAtuais[def.key] = null;
+      slotsAlterados = true;
     }
   }
-  if (alterouSlot) {
-    perfilAtual.timeSlots = slots;
-    await updateDoc(doc(db, "users", usuarioAtual.uid), { timeSlots: slots });
+  if (slotsAlterados) {
+    perfilAtual.timeSlots = slotsAtuais;
+    await updateDoc(doc(db, "users", usuarioAtual.uid), { timeSlots: slotsAtuais }).catch(() => {});
   }
 
-  if (jogadorAlvo) {
-    const qAlvo = query(collection(db, "cards"), where("ownerId", "==", jogadorAlvo.uid));
-    const snapAlvo = await getDocs(qAlvo);
-    cartasAlvo = snapAlvo.docs.map((d) => {
-      const data = d.data();
-      return {
-        id: d.id,
-        ...data,
-        classe: normalizarClasse(data.classe, data.characterId)
-      };
-    });
+  if (Array.isArray(perfilAtual.vitrineIds)) {
+    const vitrineValida = perfilAtual.vitrineIds.filter(
+      (id) => minhasCartas.some((c) => c.id === id) && !idsNoTime.has(id)
+    );
+    if (vitrineValida.length !== perfilAtual.vitrineIds.length) {
+      perfilAtual.vitrineIds = vitrineValida;
+      await updateDoc(doc(db, "users", usuarioAtual.uid), { vitrineIds: vitrineValida }).catch(() => {});
+    }
   }
 
   await carregarTrocasUsuario();
+
+  if (jogadorAlvo?.uid) {
+    const qAlvo = query(collection(db, "cards"), where("ownerId", "==", jogadorAlvo.uid));
+    const snapAlvo = await getDocs(qAlvo);
+    cartasAlvo = snapAlvo.docs.map((d) => ({ id: d.id, ...d.data() }));
+  }
+
   render();
 }
 
 async function atribuirCartaAoSlot(slotKey, cartaId) {
-  if (!perfilAtual || !usuarioAtual) return;
-  const slots = obterTimeSlots(perfilAtual);
+  if (!usuarioAtual || !perfilAtual) return;
+  const def = SLOTS_TIME_DEF.find((s) => s.key === slotKey);
+  if (!def) return;
 
-  for (const def of SLOTS_TIME_DEF) {
-    if (slots[def.key] === cartaId) {
-      slots[def.key] = null;
+  const slots = { ...obterTimeSlots(perfilAtual) };
+
+  if (!cartaId) {
+    slots[slotKey] = null;
+  } else {
+    const carta = minhasCartas.find((c) => c.id === cartaId);
+    if (!carta) {
+      mostrarToast("Carta não encontrada na sua coleção.");
+      return;
     }
+    if (carta.inTrade) {
+      mostrarToast("Cartas em troca não podem ser escaladas no time.");
+      return;
+    }
+    for (const k of Object.keys(slots)) {
+      if (slots[k] === cartaId) {
+        slots[k] = null;
+      }
+    }
+    slots[slotKey] = cartaId;
   }
-
-  slots[slotKey] = cartaId || null;
-  slotAtivoSelecao = null;
 
   await updateDoc(doc(db, "users", usuarioAtual.uid), { timeSlots: slots });
   perfilAtual.timeSlots = slots;
@@ -1043,7 +1072,7 @@ async function buscarJogadorPorId(codigoInformado = null, limparSelecao = true) 
     jogadorAlvo = null;
     cartasAlvo = [];
     render();
-    return;
+return;
   }
 
   jogadorAlvo = snapUser.docs[0].data();
@@ -1305,9 +1334,9 @@ async function prepararContraproposta(trade) {
 
 function renderBlocoTime(slots) {
   const grupos = [
-    { classe: "tanque", titulo: "🛡️ Tanque (2 slots)" },
+    { classe: "defensor", titulo: "🛡️ Defensor (2 slots)" },
     { classe: "atacante", titulo: "⚔️ Atacante (2 slots)" },
-    { classe: "suporte", titulo: "⭐ Suporte (2 slots)" }
+    { classe: "suporte", titulo: "✨ Suporte (2 slots)" }
   ];
 
   return `
@@ -1341,10 +1370,10 @@ function renderBlocoTime(slots) {
                     return `
                       <div class="slot-box">
                         <div class="mini">${criarCardHtml(carta)}</div>
-                        <div class="slot-meta ${est.noSlotIdeal ? "ok" : "warn"}">
-                          ${est.noSlotIdeal ? "✓ Encaixe Ideal" : "⚠ Fora do Slot"} • Máx. ${est.chanceMaximaPercent}%
+                        <div class="slot-meta">
+                          ${est.afinidade} • Máx. ${est.chanceMaximaPercent}%
                         </div>
-                        <div class="slot-meta">${est.minEstimado}–${est.maxEstimado} Ryous/h</div>
+                        <div class="slot-meta">${est.minRol}–${est.maxRol} Ryous/h</div>
                         <div class="row" style="gap:6px">
                           <button type="button" class="btn w" style="padding:3px 8px;font-size:11px" data-escolher-slot="${def.key}">Trocar</button>
                           <button type="button" class="btn" style="padding:3px 8px;font-size:11px" data-remover-slot="${def.key}">Remover</button>
@@ -1368,7 +1397,9 @@ function renderSeletorCartaParaSlot(slots) {
   if (!defAlvo) return "";
 
   const idsEmUso = new Set(Object.values(slots).filter(Boolean));
-  let disponiveis = minhasCartas.filter((c) => !idsEmUso.has(c.id) || slots[defAlvo.key] === c.id);
+  let disponiveis = minhasCartas.filter(
+    (c) => !c.inTrade && (!idsEmUso.has(c.id) || slots[defAlvo.key] === c.id)
+  );
 
   if (filtroClasseSlot !== "todas") {
     disponiveis = disponiveis.filter((c) => normalizarClasse(c.classe, c.characterId) === filtroClasseSlot);
@@ -1395,9 +1426,9 @@ function renderSeletorCartaParaSlot(slots) {
           Classe:
           <select id="filtro-classe-slot" class="txt">
             <option value="todas" ${filtroClasseSlot === "todas" ? "selected" : ""}>Todas</option>
-            <option value="tanque" ${filtroClasseSlot === "tanque" ? "selected" : ""}>🛡️ Tanque</option>
+            <option value="defensor" ${filtroClasseSlot === "defensor" ? "selected" : ""}>🛡️ Defensor</option>
             <option value="atacante" ${filtroClasseSlot === "atacante" ? "selected" : ""}>⚔️ Atacante</option>
-            <option value="suporte" ${filtroClasseSlot === "suporte" ? "selected" : ""}>⭐ Suporte</option>
+            <option value="suporte" ${filtroClasseSlot === "suporte" ? "selected" : ""}>✨ Suporte</option>
           </select>
         </label>
 
@@ -1424,8 +1455,8 @@ function renderSeletorCartaParaSlot(slots) {
                     <div class="slot-box">
                       <div class="mini">${criarCardHtml(c)}</div>
                       <div class="slot-meta">${CLASSES_INFO[classeCarta].icone} ${CLASSES_INFO[classeCarta].label}</div>
-                      <div class="slot-meta ${est.noSlotIdeal ? "ok" : "warn"}">
-                        ${est.noSlotIdeal ? "✓ Ideal" : "⚠ Fora"} (${est.chanceMaximaPercent}% máx.)
+                      <div class="slot-meta">
+                        ${est.afinidade} (${est.chanceMaximaPercent}% máx.)
                       </div>
                       <button type="button" class="btn y" style="padding:5px 10px;font-size:12px" data-confirmar-carta="${c.id}">Escalar</button>
                     </div>
@@ -1470,7 +1501,7 @@ function renderNav(rota) {
 
 function renderInicio(app) {
   const slots = obterTimeSlots(perfilAtual);
-  const ocupados = obterIdsNoTime(perfilAtual).length;
+  const ocupados = obterIdsNoTime(perfilAtual).size;
   const { ciclos, restanteMs } = calcularCiclosCompletosHora();
   const faixaHora = estimarFaixaTimePorHora();
   const semLimite = ehContaSemLimite();
@@ -1483,7 +1514,7 @@ function renderInicio(app) {
         <div>
           <span class="tag">ID: ${perfilAtual?.playerId || "---"}</span>
           <h2 style="margin-top:10px">${saudacaoPorHora()}, ${perfilAtual?.nome || "Jogador"}!</h2>
-          <p class="sub">Monte seu time de 6 cartas, encaixe Tanques, Atacantes e Suportes nos slots certos e colete Ryous a cada 1 hora.</p>
+          <p class="sub">Monte seu time de 6 cartas, encaixe Defensores, Atacantes e Suportes nos slots certos e colete Ryous a cada 1 hora.</p>
           <div class="row">
             <a class="btn" href="#pacotes" style="text-decoration:none">Abrir Pacotes</a>
             <a class="btn y" href="#trocas" style="text-decoration:none">Trocar Cartas</a>
@@ -1579,7 +1610,7 @@ function renderPacotes(app) {
 
   app.innerHTML = `
     <h1>Pacotes</h1>
-    <p class="sub">Cada pacote entrega 3 cartas com classe (🛡️, ⚔️, ⭐), impressão única e borda de 1 a 3 estrelas.</p>
+    <p class="sub">Cada pacote entrega 3 cartas com classe (🛡️, ⚔️, ✨), impressão única e borda de 1 a 3 estrelas.</p>
     <div class="grid g2">
       <div class="panel">
         <div class="pack">
@@ -1631,7 +1662,7 @@ function renderColecao(app) {
   const totalCatalogo = CATALOGO.length;
   const desbloqueados = new Set(minhasCartas.map((c) => c.characterId)).size;
   const pct = totalCatalogo > 0 ? Math.min(100, Math.round((desbloqueados / totalCatalogo) * 100)) : 0;
-  const idsNoTime = new Set(obterIdsNoTime(perfilAtual));
+  const idsNoTime = obterIdsNoTime(perfilAtual);
 
   app.innerHTML = `
     <h1>Minha Coleção</h1>
@@ -1649,7 +1680,7 @@ function renderColecao(app) {
                 .map(
                   (c) => `
                   <div style="position:relative">
-                    ${criarCardHtml(c)}
+                    ${criarCardHtml(c, c.inTrade ? "em-troca" : "")}
                     ${idsNoTime.has(c.id) ? `<span class="qd">NO TIME</span>` : ""}
                     ${c.inTrade ? `<span class="qd" style="top:auto;bottom:8px">EM TROCA</span>` : ""}
                   </div>
@@ -1813,7 +1844,7 @@ function renderTrocas(app) {
                       const sel = ofertadasIds.has(c.id);
                       return `
                         <div style="position:relative">
-                          ${criarCardHtml(c, `${sel ? "sel" : ""} ${bloqueada ? "lock" : ""}`.trim())}
+                          ${criarCardHtml(c, `${sel ? "sel" : ""} ${bloqueada ? "em-troca" : ""}`.trim())}
                           ${bloqueada ? `<span class="qd">EM TROCA</span>` : ""}
                         </div>
                       `;
@@ -1831,7 +1862,7 @@ function renderTrocas(app) {
                       const sel = solicitadasIds.has(c.id);
                       return `
                         <div style="position:relative">
-                          ${criarCardHtml(c, `${sel ? "sel" : ""} ${bloqueada ? "lock" : ""}`.trim())}
+                          ${criarCardHtml(c, `${sel ? "sel" : ""} ${bloqueada ? "em-troca" : ""}`.trim())}
                           ${bloqueada ? `<span class="qd">EM TROCA</span>` : ""}
                         </div>
                       `;
@@ -2109,4 +2140,4 @@ onAuthStateChanged(auth, async (user) => {
   } finally {
     carregandoSessao = false;
   }
-});
+}); 
