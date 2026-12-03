@@ -313,6 +313,10 @@ let cartasPerfilConsultado = [];
 let filtroAnimePerfil = "todos";
 let filtroBordaPerfil = "todas";
 let buscaTextoPerfil = "";
+let duelosRecebidos = [];
+let duelosEnviados = [];
+let ultimaAtualizacaoDuelos = 0;
+let dueloAtivoEmVisualizacao = null;
 let ultimoResultadoDuelo = null;
 let duelandoEmAndamento = false;
 
@@ -1029,6 +1033,7 @@ async function carregarDadosJogo(opcoes = {}) {
   if (incluirTrocas || obterRotaAtual() === "trocas") {
     await carregarTrocasUsuario(forcarTrocas);
   }
+  await carregarDuelosUsuario(forcarTrocas);
 
   if (atualizarAlvo && jogadorAlvo?.uid) {
     const qAlvo = query(collection(db, "cards"), where("ownerId", "==", jogadorAlvo.uid));
@@ -1814,6 +1819,426 @@ async function desafiarJogadorParaDuelo() {
   }
 }
 
+async function carregarDuelosUsuario(forcar = false) {
+  if (!usuarioAtual) {
+    duelosRecebidos = [];
+    duelosEnviados = [];
+    ultimaAtualizacaoDuelos = 0;
+    return;
+  }
+
+  const agora = Date.now();
+  if (!forcar && ultimaAtualizacaoDuelos > 0 && agora - ultimaAtualizacaoDuelos < TTL_TROCAS_MS) {
+    return;
+  }
+
+  const [snapRecebidos, snapEnviados] = await Promise.all([
+    getDocs(query(collection(db, "duels"), where("toUserId", "==", usuarioAtual.uid))),
+    getDocs(query(collection(db, "duels"), where("fromUserId", "==", usuarioAtual.uid)))
+  ]);
+
+  const ordenarDesc = (a, b) => {
+    const ta = a.createdAt?.toMillis ? a.createdAt.toMillis() : Number(a.createdAt || 0);
+    const tb = b.createdAt?.toMillis ? b.createdAt.toMillis() : Number(b.createdAt || 0);
+    return tb - ta;
+  };
+
+  duelosRecebidos = snapRecebidos.docs.map((d) => ({ id: d.id, ...d.data() })).sort(ordenarDesc);
+  duelosEnviados = snapEnviados.docs.map((d) => ({ id: d.id, ...d.data() })).sort(ordenarDesc);
+  ultimaAtualizacaoDuelos = Date.now();
+}
+
+async function abrirSolicitacaoDueloNoPerfil(duelo) {
+  if (!duelo || !usuarioAtual) return;
+  dueloAtivoEmVisualizacao = duelo;
+  ultimoResultadoDuelo = duelo.status === "completed" ? montarResultadoDeDueloConcluido(duelo) : null;
+  window.location.hash = "#jogadores";
+  const ehDesafiante = duelo.fromUserId === usuarioAtual.uid;
+  const codigoAlvo = ehDesafiante ? duelo.toPlayerId : duelo.fromPlayerId;
+  await consultarPerfilJogadorPorId(codigoAlvo);
+}
+
+function montarResultadoDeDueloConcluido(duelo) {
+  if (!duelo || duelo.status !== "completed" || !usuarioAtual) return null;
+  const souFrom = duelo.fromUserId === usuarioAtual.uid;
+  const meuTotal = souFrom ? Number(duelo.fromScore || 0) : Number(duelo.toScore || 0);
+  const advTotal = souFrom ? Number(duelo.toScore || 0) : Number(duelo.fromScore || 0);
+  const meusDetalhes = souFrom ? duelo.fromRollDetails || [] : duelo.toRollDetails || [];
+  const advDetalhes = souFrom ? duelo.toRollDetails || [] : duelo.fromRollDetails || [];
+  const venceu = duelo.winnerUserId === usuarioAtual.uid;
+  const adversarioNome = souFrom ? duelo.toUserName : duelo.fromUserName;
+  const adversarioId = souFrom ? duelo.toPlayerId : duelo.fromPlayerId;
+
+  return {
+    dueloId: duelo.id,
+    venceu,
+    variacaoMeuSaldo: venceu ? 100 : -50,
+    adversarioNome,
+    adversarioId,
+    meuTotal,
+    advTotal,
+    meusDetalhes,
+    advDetalhes,
+    desempateInfo: duelo.desempateInfo || ""
+  };
+}
+
+async function enviarSolicitacaoDuelo() {
+  if (!usuarioAtual || !perfilAtual) return;
+  if (!perfilConsultado) {
+    mostrarToast("Busque primeiro o perfil de um adversário pelo código.");
+    return;
+  }
+  if (perfilConsultado.uid === usuarioAtual.uid || perfilConsultado.playerId === perfilAtual.playerId) {
+    mostrarToast("Você não pode desafiar a si mesmo.");
+    return;
+  }
+  if (duelandoEmAndamento) return;
+
+  const meuTime = rolarTimeParaDuelo(perfilAtual, minhasCartas);
+  if (meuTime.escaladas === 0) {
+    mostrarToast("Escale pelo menos 1 carta no seu time antes de desafiar!");
+    return;
+  }
+
+  const timeAdversario = rolarTimeParaDuelo(perfilConsultado, cartasPerfilConsultado);
+  if (timeAdversario.escaladas === 0) {
+    mostrarToast(`${perfilConsultado.nome} ainda não possui cartas escaladas no time.`);
+    return;
+  }
+
+  duelandoEmAndamento = true;
+  try {
+    const novoRef = doc(collection(db, "duels"));
+    const payload = {
+      id: novoRef.id,
+      fromUserId: usuarioAtual.uid,
+      fromPlayerId: perfilAtual.playerId,
+      fromUserName: perfilAtual.nome,
+      toUserId: perfilConsultado.uid,
+      toPlayerId: perfilConsultado.playerId,
+      toUserName: perfilConsultado.nome,
+      status: "pending",
+      createdAt: serverTimestamp()
+    };
+    await setDoc(novoRef, payload);
+
+    const registroLocal = { ...payload, createdAt: Date.now() };
+    duelosEnviados = [registroLocal, ...duelosEnviados];
+    dueloAtivoEmVisualizacao = registroLocal;
+    ultimoResultadoDuelo = null;
+    mostrarToast(`Solicitação de duelo enviada para ${perfilConsultado.nome}!`);
+    render();
+  } catch (err) {
+    console.error("Erro ao enviar solicitação de duelo:", err);
+    mostrarToast(err?.message || "Não foi possível enviar a solicitação de duelo.");
+  } finally {
+    duelandoEmAndamento = false;
+  }
+}
+
+async function responderSolicitacaoDuelo(dueloId, aceitar) {
+  if (!usuarioAtual || !perfilAtual || duelandoEmAndamento) return;
+
+  const dueloLocal = [...duelosRecebidos, ...duelosEnviados].find((d) => d.id === dueloId);
+  if (!dueloLocal) {
+    mostrarToast("Solicitação de duelo não encontrada.");
+    return;
+  }
+
+  if (!aceitar) {
+    duelandoEmAndamento = true;
+    try {
+      await runTransaction(db, async (tx) => {
+        const ref = doc(db, "duels", dueloId);
+        const snap = await tx.get(ref);
+        if (!snap.exists()) throw new Error("Solicitação não encontrada.");
+        const d = snap.data();
+        if (d.status !== "pending") throw new Error("Esta solicitação já foi respondida.");
+        if (d.toUserId !== usuarioAtual.uid) throw new Error("Apenas o jogador desafiado pode recusar.");
+        tx.update(ref, { status: "rejected", resolvedAt: serverTimestamp() });
+      });
+
+      duelosRecebidos = duelosRecebidos.map((d) => (d.id === dueloId ? { ...d, status: "rejected" } : d));
+      if (dueloAtivoEmVisualizacao?.id === dueloId) {
+        dueloAtivoEmVisualizacao = { ...dueloAtivoEmVisualizacao, status: "rejected" };
+      }
+      mostrarToast("Solicitação de duelo recusada.");
+      render();
+    } catch (err) {
+      console.error("Erro ao recusar duelo:", err);
+      mostrarToast(err?.message || "Não foi possível recusar o duelo.");
+    } finally {
+      duelandoEmAndamento = false;
+    }
+    return;
+  }
+
+  duelandoEmAndamento = true;
+  try {
+    const ehQuemRecebeu = dueloLocal.toUserId === usuarioAtual.uid;
+    const outroUid = ehQuemRecebeu ? dueloLocal.fromUserId : dueloLocal.toUserId;
+    const outroNome = ehQuemRecebeu ? dueloLocal.fromUserName : dueloLocal.toUserName;
+    const outroPlayerId = ehQuemRecebeu ? dueloLocal.fromPlayerId : dueloLocal.toPlayerId;
+
+    let perfilOutro =
+      perfilConsultado && perfilConsultado.uid === outroUid ? perfilConsultado : null;
+    let cartasOutro =
+      perfilConsultado && perfilConsultado.uid === outroUid ? cartasPerfilConsultado : [];
+
+    if (!perfilOutro) {
+      const snapOutro = await getDoc(doc(db, "users", outroUid));
+      if (!snapOutro.exists()) throw new Error("Perfil do adversário não encontrado.");
+      perfilOutro = snapOutro.data();
+      const snapCartasOutro = await getDocs(query(collection(db, "cards"), where("ownerId", "==", outroUid)));
+      cartasOutro = snapCartasOutro.docs.map((d) => ({
+        id: d.id,
+        ...d.data(),
+        classe: normalizarClasse(d.data().classe, d.data().characterId)
+      }));
+    }
+
+    const meuTime = rolarTimeParaDuelo(perfilAtual, minhasCartas);
+    const timeOutro = rolarTimeParaDuelo(perfilOutro, cartasOutro);
+
+    if (meuTime.escaladas === 0) {
+      throw new Error("Escale pelo menos 1 carta no seu time antes de aceitar o duelo.");
+    }
+    if (timeOutro.escaladas === 0) {
+      throw new Error(`${outroNome} não possui cartas escaladas no time.`);
+    }
+
+    let desempateInfo = "";
+    let euVenci = meuTime.totalRyous > timeOutro.totalRyous;
+    const dadoEu = Math.floor(Math.random() * 6) + 1;
+    let dadoOutro = Math.floor(Math.random() * 6) + 1;
+
+    if (meuTime.totalRyous === timeOutro.totalRyous) {
+      if (dadoEu === dadoOutro) {
+        dadoOutro = dadoEu === 6 ? 5 : dadoEu + 1;
+      }
+      euVenci = dadoEu > dadoOutro;
+      desempateInfo = `Empate na rolagem dos times (${meuTime.totalRyous} Ryous)! Dado de sorteio: Você (${dadoEu}) vs ${outroNome} (${dadoOutro}).`;
+    } else {
+      desempateInfo = `Dado de apoio: Você (${dadoEu}) vs ${outroNome} (${dadoOutro}) • Maior soma pelas probabilidades dos slots decide o vencedor.`;
+    }
+
+    const variacaoEu = euVenci ? 100 : -50;
+    const variacaoOutro = euVenci ? -50 : 100;
+
+    let novoMeuSaldo = Math.max(0, (perfilAtual.pontos || 0) + variacaoEu);
+    let novoOutroSaldo = Math.max(0, (perfilOutro.pontos || 0) + variacaoOutro);
+
+    const fromTotal = ehQuemRecebeu ? timeOutro.totalRyous : meuTime.totalRyous;
+    const toTotal = ehQuemRecebeu ? meuTime.totalRyous : timeOutro.totalRyous;
+    const winnerUserId = euVenci ? usuarioAtual.uid : outroUid;
+
+    await runTransaction(db, async (tx) => {
+      const dueloRef = doc(db, "duels", dueloId);
+      const meuRef = doc(db, "users", usuarioAtual.uid);
+      const outroRef = doc(db, "users", outroUid);
+
+      const [dueloSnap, meuSnap, outroSnap] = await Promise.all([
+        tx.get(dueloRef),
+        tx.get(meuRef),
+        tx.get(outroRef)
+      ]);
+
+      if (!dueloSnap.exists()) throw new Error("Duelo não encontrado.");
+      const dAtual = dueloSnap.data();
+      if (dAtual.status !== "pending") throw new Error("Este duelo já foi encerrado.");
+
+      const dadosMeu = meuSnap.data() || {};
+      const saldoAtualMeu = Number(dadosMeu.pontos ?? perfilAtual.pontos ?? 0);
+      novoMeuSaldo = Math.max(0, saldoAtualMeu + variacaoEu);
+      tx.update(meuRef, { pontos: novoMeuSaldo });
+
+      if (outroSnap.exists()) {
+        const dadosOutro = outroSnap.data() || {};
+        const saldoAtualOutro = Number(dadosOutro.pontos ?? perfilOutro.pontos ?? 0);
+        const saldoFinalOutro = Math.max(0, saldoAtualOutro + variacaoOutro);
+        tx.update(outroRef, { pontos: saldoFinalOutro });
+        if (perfilConsultado && perfilConsultado.uid === outroUid) {
+          novoOutroSaldo = saldoFinalOutro;
+        }
+      }
+
+      tx.update(dueloRef, {
+        status: "completed",
+        winnerUserId,
+        fromScore: fromTotal,
+        toScore: toTotal,
+        fromRollDetails: ehQuemRecebeu ? timeOutro.detalhes : meuTime.detalhes,
+        toRollDetails: ehQuemRecebeu ? meuTime.detalhes : timeOutro.detalhes,
+        desempateInfo,
+        resolvedAt: serverTimestamp()
+      });
+    });
+
+    perfilAtual.pontos = novoMeuSaldo;
+    if (perfilConsultado && perfilConsultado.uid === outroUid) {
+      perfilConsultado.pontos = novoOutroSaldo;
+    }
+
+    const dueloConcluido = {
+      ...dueloLocal,
+      status: "completed",
+      winnerUserId,
+      fromScore: fromTotal,
+      toScore: toTotal,
+      fromRollDetails: ehQuemRecebeu ? timeOutro.detalhes : meuTime.detalhes,
+      toRollDetails: ehQuemRecebeu ? meuTime.detalhes : timeOutro.detalhes,
+      desempateInfo
+    };
+
+    dueloAtivoEmVisualizacao = dueloConcluido;
+    ultimoResultadoDuelo = montarResultadoDeDueloConcluido(dueloConcluido);
+
+    duelosRecebidos = duelosRecebidos.map((d) => (d.id === dueloId ? dueloConcluido : d));
+    duelosEnviados = duelosEnviados.map((d) => (d.id === dueloId ? dueloConcluido : d));
+
+    mostrarToast(
+      euVenci
+        ? `Vitória no duelo! Você ganhou +100 Ryous!`
+        : `Derrota no duelo! Você perdeu 50 Ryous.`
+    );
+    render();
+  } catch (err) {
+    console.error("Erro ao aceitar/executar duelo:", err);
+    mostrarToast(err?.message || "Não foi possível concluir o duelo.");
+  } finally {
+    duelandoEmAndamento = false;
+  }
+}
+
+function renderBlocoSolicitacoesDuelo() {
+  const pendentesRecebidos = duelosRecebidos.filter((d) => d.status === "pending");
+  const pendentesEnviados = duelosEnviados.filter((d) => d.status === "pending");
+  const concluidosRecentes = [...duelosRecebidos, ...duelosEnviados]
+    .filter((d) => d.status === "completed")
+    .slice(0, 4);
+
+  if (pendentesRecebidos.length === 0 && pendentesEnviados.length === 0 && concluidosRecentes.length === 0) {
+    return "";
+  }
+
+  return `
+    <div class="panel s" id="bloco-solicitacoes-duelo">
+      <div class="row" style="margin-bottom:10px">
+        <h2 style="font-size:20px;margin:0">⚔️ Solicitações & Histórico de Duelos</h2>
+        <span class="sp"></span>
+        ${pendentesRecebidos.length > 0 ? `<span class="tag">${pendentesRecebidos.length} pendente(s)</span>` : ""}
+      </div>
+
+      ${
+        pendentesRecebidos.length > 0
+          ? `
+            <div class="lista-jogadores">
+              ${pendentesRecebidos
+                .map(
+                  (d) => `
+                  <div class="jogador-item">
+                    <div>
+                      <b>${d.fromUserName}</b> <span class="tag">ID: ${d.fromPlayerId}</span> desafiou você para um duelo de times!
+                      <div class="slot-meta" style="text-align:left;margin-top:3px">
+                        Clique em <b>Ver Perfil & Avaliar</b> para inspecionar o time do desafiante antes de aceitar.
+                      </div>
+                    </div>
+                    <div class="row" style="gap:8px">
+                      <button type="button" class="btn w sm" data-abrir-duelo="${d.id}">👁️ Ver Perfil & Avaliar</button>
+                      <button type="button" class="btn y sm" data-aceitar-duelo="${d.id}" ${duelandoEmAndamento ? "disabled" : ""}>Aceitar Duelo</button>
+                      <button type="button" class="btn sm" data-recusar-duelo="${d.id}" ${duelandoEmAndamento ? "disabled" : ""}>Recusar</button>
+                    </div>
+                  </div>
+                `
+                )
+                .join("")}
+            </div>
+          `
+          : `<p class="sub" style="margin-bottom:8px">Nenhuma solicitação de duelo pendente para você no momento.</p>`
+      }
+
+      ${
+        pendentesEnviados.length > 0
+          ? `
+            <div style="margin-top:12px">
+              <div class="slot-meta" style="text-align:left;margin-bottom:6px">Aguardando resposta do adversário:</div>
+              <div class="lista-jogadores">
+                ${pendentesEnviados
+                  .map(
+                    (d) => `
+                    <div class="jogador-item">
+                      <div>
+                        Desafio enviado para <b>${d.toUserName}</b> <span class="tag">ID: ${d.toPlayerId}</span>
+                      </div>
+                      <button type="button" class="btn w sm" data-abrir-duelo="${d.id}">Ver Perfil</button>
+                    </div>
+                  `
+                  )
+                  .join("")}
+              </div>
+            </div>
+          `
+          : ""
+      }
+
+      ${
+        concluidosRecentes.length > 0
+          ? `
+            <div style="margin-top:14px">
+              <div class="slot-meta" style="text-align:left;margin-bottom:6px">Duelos concluídos recentes:</div>
+              <div class="lista-jogadores">
+                ${concluidosRecentes
+                  .map((d) => {
+                    const euVenci = d.winnerUserId === usuarioAtual?.uid;
+                    const souFrom = d.fromUserId === usuarioAtual?.uid;
+                    const advNome = souFrom ? d.toUserName : d.fromUserName;
+                    const advId = souFrom ? d.toPlayerId : d.fromPlayerId;
+                    const meuPts = souFrom ? d.fromScore : d.toScore;
+                    const advPts = souFrom ? d.toScore : d.fromScore;
+                    return `
+                      <div class="jogador-item">
+                        <div>
+                          <b>${euVenci ? "🏆 Vitória (+100 Ryous)" : "💥 Derrota (-50 Ryous)"}</b> vs <b>${advNome}</b> (ID: ${advId}) • Placar: <b>${meuPts}</b> x <b>${advPts}</b>
+                        </div>
+                        <button type="button" class="btn w sm" data-abrir-duelo="${d.id}">Ver Detalhes</button>
+                      </div>
+                    `;
+                  })
+                  .join("")}
+              </div>
+            </div>
+          `
+          : ""
+      }
+    </div>
+  `;
+}
+
+function vincularEventosSolicitacoesDuelo(container) {
+  if (!container) return;
+  const todosDuelos = [...duelosRecebidos, ...duelosEnviados];
+  container.querySelectorAll("[data-abrir-duelo]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const id = btn.getAttribute("data-abrir-duelo");
+      const duelo = todosDuelos.find((d) => d.id === id);
+      if (duelo) abrirSolicitacaoDueloNoPerfil(duelo);
+    });
+  });
+
+  container.querySelectorAll("[data-aceitar-duelo]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      responderSolicitacaoDuelo(btn.getAttribute("data-aceitar-duelo"), true);
+    });
+  });
+
+  container.querySelectorAll("[data-recusar-duelo]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      responderSolicitacaoDuelo(btn.getAttribute("data-recusar-duelo"), false);
+    });
+  });
+}
+
 function renderBlocoTimeSomenteLeitura(perfilAlvo, listaCartasAlvo) {
   const slots = obterTimeSlots(perfilAlvo);
   const grupos = [
@@ -1873,6 +2298,22 @@ function renderPerfilEDuelo(app) {
     perfilConsultado &&
     (perfilConsultado.uid === usuarioAtual?.uid || perfilConsultado.playerId === perfilAtual?.playerId);
 
+  const dueloPendenteComConsultado = perfilConsultado
+    ? duelosRecebidos.find(
+        (d) =>
+          d.status === "pending" &&
+          (d.fromUserId === perfilConsultado.uid || d.fromPlayerId === perfilConsultado.playerId)
+      )
+    : null;
+
+  const dueloEnviadoPendenteParaConsultado = perfilConsultado
+    ? duelosEnviados.find(
+        (d) =>
+          d.status === "pending" &&
+          (d.toUserId === perfilConsultado.uid || d.toPlayerId === perfilConsultado.playerId)
+      )
+    : null;
+
   const animesDisponiveis = perfilConsultado
     ? Array.from(new Set(cartasPerfilConsultado.map((c) => obterAnimeResolvido(c)).filter(Boolean))).sort((a, b) =>
         a.localeCompare(b, "pt-BR", { sensitivity: "base" })
@@ -1902,7 +2343,7 @@ function renderPerfilEDuelo(app) {
 
   app.innerHTML = `
     <h1>Perfil & Duelo por Código</h1>
-    <p class="sub">Digite o código (ID) de um jogador para ver o time montado, visualizar sua coleção e desafiá-lo para um duelo de Ryous.</p>
+    <p class="sub">Busque um jogador pelo código (ID) para avaliar o time e a coleção dele, enviar solicitações de duelo ou aceitar desafios recebidos.</p>
 
     <div class="panel">
       <div class="row" style="margin-bottom:10px">
@@ -1917,19 +2358,28 @@ function renderPerfilEDuelo(app) {
         >
         <button type="button" class="btn y" id="btn-buscar-perfil-id">Ver Perfil</button>
         ${
-          perfilConsultado && !ehMeuProprioPerfil
-            ? `<button type="button" class="btn" id="btn-desafiar-duelo" ${duelandoEmAndamento ? "disabled" : ""}>🎲 Desafiar para Duelo</button>`
+          perfilConsultado && !ehMeuProprioPerfil && dueloPendenteComConsultado
+            ? `
+              <button type="button" class="btn y" id="btn-aceitar-duelo-perfil" ${duelandoEmAndamento ? "disabled" : ""}>✅ Aceitar Duelo</button>
+              <button type="button" class="btn" id="btn-recusar-duelo-perfil" ${duelandoEmAndamento ? "disabled" : ""}>❌ Recusar</button>
+            `
+            : perfilConsultado && !ehMeuProprioPerfil && !dueloEnviadoPendenteParaConsultado
+            ? `<button type="button" class="btn" id="btn-desafiar-duelo" ${duelandoEmAndamento ? "disabled" : ""}>⚔️ Desafiar para Duelo</button>`
             : ""
         }
       </div>
       <p id="status-busca-perfil" class="sub" style="margin-bottom:0">
         ${
           perfilConsultado
-            ? `Perfil de <b>${perfilConsultado.nome}</b> (ID: <b>${perfilConsultado.playerId}</b>) • ${cartasPerfilConsultado.length} carta(s) na coleção`
+            ? `Perfil de <b>${perfilConsultado.nome}</b> (ID: <b>${perfilConsultado.playerId}</b>) • ${cartasPerfilConsultado.length} carta(s) na coleção${
+                dueloEnviadoPendenteParaConsultado ? " • <b>Solicitação de duelo enviada (aguardando resposta)</b>" : ""
+              }${dueloPendenteComConsultado ? " • <b>Este jogador desafiou você! Avalie o time abaixo e aceite ou recuse.</b>" : ""}`
             : "Informe o código de 6 caracteres de outro jogador para inspecionar o perfil ou duelar."
         }
       </p>
     </div>
+
+    ${renderBlocoSolicitacoesDuelo()}
 
     ${
       ultimoResultadoDuelo
@@ -1938,7 +2388,7 @@ function renderPerfilEDuelo(app) {
             <div class="row" style="margin-bottom:8px">
               <h2>${ultimoResultadoDuelo.venceu ? "🏆 Vitória no Duelo! (+100 Ryous)" : "💥 Derrota no Duelo! (-50 Ryous)"}</h2>
               <span class="sp"></span>
-              <span class="duel-dice">🎲 Rolagem de Time</span>
+              <span class="duel-dice">🎲 Rolagem de Probabilidades</span>
             </div>
             ${ultimoResultadoDuelo.desempateInfo ? `<p class="sub" style="font-weight:800">${ultimoResultadoDuelo.desempateInfo}</p>` : ""}
 
@@ -1946,13 +2396,13 @@ function renderPerfilEDuelo(app) {
               <div class="duel-box ${ultimoResultadoDuelo.venceu ? "win" : "lose"}">
                 <b>Você (${perfilAtual?.nome || "Jogador"})</b>
                 <div class="duel-score">${ultimoResultadoDuelo.meuTotal} Ryous</div>
-                <div class="slot-meta">${ultimoResultadoDuelo.meusDetalhes.map((d) => `${d.personagem} (${"★".repeat(d.estrelas)}): +${d.ryous}`).join(" • ") || "Sem cartas"}</div>
+                <div class="slot-meta">${ultimoResultadoDuelo.meusDetalhes.map((d) => `${d.personagem} (${"★".repeat(d.estrelas)} • ${d.afinidade}): +${d.ryous}`).join(" • ") || "Sem cartas"}</div>
               </div>
               <div class="vs">VS</div>
               <div class="duel-box ${!ultimoResultadoDuelo.venceu ? "win" : "lose"}">
                 <b>${ultimoResultadoDuelo.adversarioNome} (ID: ${ultimoResultadoDuelo.adversarioId})</b>
                 <div class="duel-score">${ultimoResultadoDuelo.advTotal} Ryous</div>
-                <div class="slot-meta">${ultimoResultadoDuelo.advDetalhes.map((d) => `${d.personagem} (${"★".repeat(d.estrelas)}): +${d.ryous}`).join(" • ") || "Sem cartas"}</div>
+                <div class="slot-meta">${ultimoResultadoDuelo.advDetalhes.map((d) => `${d.personagem} (${"★".repeat(d.estrelas)} • ${d.afinidade}): +${d.ryous}`).join(" • ") || "Sem cartas"}</div>
               </div>
             </div>
           </div>
@@ -1966,7 +2416,7 @@ function renderPerfilEDuelo(app) {
           <div class="panel c" id="perfil-consultado-time">
             <div class="row" style="margin-bottom:8px">
               <div>
-                <h2>Perfil de ${perfilConsultado.nome} <span class="tag">ID: ${perfilConsultado.playerId}</span></h2>
+                <h2>Time de ${perfilConsultado.nome} <span class="tag">ID: ${perfilConsultado.playerId}</span></h2>
                 <p class="sub" style="margin-bottom:0">
                   Time montado: <b>${ocupadosAlvo}/6</b> • Seu time atual: <b>${ocupadoMeuTime}/6</b> •
                   Regras do duelo: vencedor ganha <b>+100 Ryous</b> e perdedor perde <b>-50 Ryous</b>.
@@ -1974,9 +2424,16 @@ function renderPerfilEDuelo(app) {
               </div>
               <span class="sp"></span>
               ${
-                !ehMeuProprioPerfil
-                  ? `<button type="button" class="btn y" id="btn-desafiar-duelo-2" ${duelandoEmAndamento ? "disabled" : ""}>🎲 Duelar Agora</button>`
-                  : `<span class="readonly-badge">Seu Perfil</span>`
+                !ehMeuProprioPerfil && dueloPendenteComConsultado
+                  ? `
+                    <button type="button" class="btn y" id="btn-aceitar-duelo-perfil-2" ${duelandoEmAndamento ? "disabled" : ""}>✅ Aceitar Duelo</button>
+                    <button type="button" class="btn" id="btn-recusar-duelo-perfil-2" ${duelandoEmAndamento ? "disabled" : ""}>❌ Recusar</button>
+                  `
+                  : !ehMeuProprioPerfil && !dueloEnviadoPendenteParaConsultado
+                  ? `<button type="button" class="btn y" id="btn-desafiar-duelo-2" ${duelandoEmAndamento ? "disabled" : ""}>⚔️ Desafiar para Duelo</button>`
+                  : ehMeuProprioPerfil
+                  ? `<span class="readonly-badge">Seu Perfil</span>`
+                  : `<span class="readonly-badge">Solicitação Enviada</span>`
               }
             </div>
 
@@ -2055,6 +2512,8 @@ function renderPerfilEDuelo(app) {
     }
   `;
 
+  vincularEventosSolicitacoesDuelo(app);
+
   if (perfilConsultado) {
     vincularVisualizacaoCartas(document.getElementById("perfil-consultado-time"), cartasPerfilConsultado);
     vincularVisualizacaoCartas(document.getElementById("perfil-consultado-grid"), cartasFiltradas);
@@ -2068,8 +2527,23 @@ function renderPerfilEDuelo(app) {
     }
   });
 
-  document.getElementById("btn-desafiar-duelo")?.addEventListener("click", desafiarJogadorParaDuelo);
-  document.getElementById("btn-desafiar-duelo-2")?.addEventListener("click", desafiarJogadorParaDuelo);
+  document.getElementById("btn-desafiar-duelo")?.addEventListener("click", enviarSolicitacaoDuelo);
+  document.getElementById("btn-desafiar-duelo-2")?.addEventListener("click", enviarSolicitacaoDuelo);
+
+  if (dueloPendenteComConsultado) {
+    document
+      .getElementById("btn-aceitar-duelo-perfil")
+      ?.addEventListener("click", () => responderSolicitacaoDuelo(dueloPendenteComConsultado.id, true));
+    document
+      .getElementById("btn-aceitar-duelo-perfil-2")
+      ?.addEventListener("click", () => responderSolicitacaoDuelo(dueloPendenteComConsultado.id, true));
+    document
+      .getElementById("btn-recusar-duelo-perfil")
+      ?.addEventListener("click", () => responderSolicitacaoDuelo(dueloPendenteComConsultado.id, false));
+    document
+      .getElementById("btn-recusar-duelo-perfil-2")
+      ?.addEventListener("click", () => responderSolicitacaoDuelo(dueloPendenteComConsultado.id, false));
+  }
 
   const inputBuscaPerfil = document.getElementById("input-busca-perfil-colecao");
   inputBuscaPerfil?.addEventListener("input", (e) => {
@@ -2244,13 +2718,14 @@ function renderNav(rota) {
   if (!nav) return;
 
   const pendentesRecebidas = trocasRecebidas.filter((t) => t.status === "pending").length;
+  const pendentesDuelos = duelosRecebidos.filter((d) => d.status === "pending").length;
 
   const itens = [
     { id: "inicio", label: "Início" },
     { id: "pacotes", label: "Pacotes" },
     { id: "colecao", label: "Coleção", badge: minhasCartas.length },
     { id: "trocas", label: "Trocas", badge: pendentesRecebidas > 0 ? pendentesRecebidas : null },
-    { id: "jogadores", label: "Perfil & Duelo" }
+    { id: "jogadores", label: "Perfil & Duelo", badge: pendentesDuelos > 0 ? pendentesDuelos : null }
   ];
 
   nav.innerHTML = itens
@@ -2313,6 +2788,7 @@ function renderInicio(app) {
 
   app.innerHTML = `
     <div class="grid">
+      ${renderBlocoSolicitacoesDuelo()}
       <div class="panel hero">
         <div>
           <span class="tag">ID: ${perfilAtual?.playerId || "---"}</span>
@@ -2366,6 +2842,7 @@ function renderInicio(app) {
   `;
 
   vincularEventosDiscord(app);
+  vincularEventosSolicitacoesDuelo(app);
   vincularVisualizacaoCartas(document.getElementById("hero-destaque-box"), minhasCartas);
   vincularVisualizacaoCartas(document.getElementById("bloco-time-container"), minhasCartas);
   document.getElementById("btn-coletar-time")?.addEventListener("click", coletarRyousTime);
@@ -3045,8 +3522,11 @@ window.addEventListener("resize", atualizarEnquadramentoVisual);
 
 window.addEventListener("hashchange", async () => {
   if (!usuarioAtual || !perfilAtual) return;
-  if (obterRotaAtual() === "trocas") {
+  const rotaAtual = obterRotaAtual();
+  if (rotaAtual === "trocas") {
     await carregarTrocasUsuario(false);
+  } else if (rotaAtual === "jogadores" || rotaAtual === "inicio") {
+    await carregarDuelosUsuario(false);
   }
   render();
 });
@@ -3078,6 +3558,10 @@ onAuthStateChanged(auth, async (user) => {
       limpezaEstadoSessaoFeita = false;
       perfilConsultado = null;
       cartasPerfilConsultado = [];
+      duelosRecebidos = [];
+      duelosEnviados = [];
+      ultimaAtualizacaoDuelos = 0;
+      dueloAtivoEmVisualizacao = null;
       ultimoResultadoDuelo = null;
       render();
       return;
