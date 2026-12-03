@@ -69,18 +69,18 @@ const CLASSES_INFO = {
 
 const CATALOGO_RESERVA = [
   {
-    id: "luffy",
-    anime: "One Piece",
-    personagem: "Monkey D. Luffy",
+    id: "ani_40",
+    anime: "ONE PIECE",
+    personagem: "Luffy Monkey",
     raridade: "protagonista",
     classe: "atacante",
     pesoClassico: 8,
     pesoPremium: 20,
     hue: 45,
-    imagem: "https://s4.anilist.co/file/anilistcdn/character/large/b40-MN0L1S4v0p7n.png"
+    imagem: "./assets/cards/ani_40.png"
   },
   {
-    id: "naruto",
+    id: "ani_17",
     anime: "Naruto",
     personagem: "Naruto Uzumaki",
     raridade: "protagonista",
@@ -88,42 +88,28 @@ const CATALOGO_RESERVA = [
     pesoClassico: 8,
     pesoPremium: 20,
     hue: 28,
-    imagem: "https://s4.anilist.co/file/anilistcdn/character/large/b17-I7eW4b2x8Z1k.png"
+    imagem: "./assets/cards/ani_17.png"
   },
   {
-    id: "frieren",
-    anime: "Sousou no Frieren",
+    id: "ani_176754",
+    anime: "Frieren: Beyond Journey’s End",
     personagem: "Frieren",
     raridade: "protagonista",
     classe: "suporte",
     pesoClassico: 10,
     pesoPremium: 22,
     hue: 200,
-    imagem: "https://s4.anilist.co/file/anilistcdn/character/large/b176754-2kG8p9L1m3n4.jpg"
-  },
-  {
-    id: "kobeni",
-    anime: "Chainsaw Man",
-    personagem: "Kobeni Higashiyama",
-    raridade: "comum",
-    classe: "defensor",
-    pesoClassico: 18,
-    pesoPremium: 12,
-    hue: 270,
-    imagem: "https://s4.anilist.co/file/anilistcdn/character/large/b137010-6xP2v9K4m7n1.png"
-  },
-  {
-    id: "krillin",
-    anime: "Dragon Ball",
-    personagem: "Kuririn",
-    raridade: "comum",
-    classe: "suporte",
-    pesoClassico: 18,
-    pesoPremium: 12,
-    hue: 24,
-    imagem: "https://s4.anilist.co/file/anilistcdn/character/large/b2462-8wM4n2L9p5q1.jpg"
+    imagem: "./assets/cards/ani_176754.png"
   }
 ];
+
+const ALIAS_ID_CATALOGO = {
+  luffy: "ani_40",
+  "monkey d. luffy": "ani_40",
+  naruto: "ani_17",
+  "naruto uzumaki": "ani_17",
+  frieren: "ani_176754"
+};
 
 function criarBotaoDiscordHtml(extraStyle = "") {
   return `
@@ -164,6 +150,13 @@ function normalizarClasse(classe, characterId = "") {
   if (id.includes("kobeni") || id.includes("shield") || id.includes("mash")) {
     return "defensor";
   }
+
+  let hash = 0;
+  for (let i = 0; i < id.length; i++) {
+    hash = (hash * 31 + id.charCodeAt(i)) % 3;
+  }
+  if (hash === 0) return "atacante";
+  if (hash === 1) return "defensor";
   return "suporte";
 }
 
@@ -205,6 +198,17 @@ function obterIdsNoTime(perfil = perfilAtual) {
   return new Set(Object.values(slots).filter(Boolean));
 }
 
+function resolverImagemLocalCatalogo(imgUrl = "", charId = "") {
+  const raw = String(imgUrl || "").trim();
+  if (raw.startsWith("./assets/")) return raw;
+  const aliasId = ALIAS_ID_CATALOGO[normalizarBuscaCatalogo(charId)];
+  if (aliasId) return `./assets/cards/${aliasId}.png`;
+  if (!raw || raw.startsWith("http://") || raw.startsWith("https://")) {
+    return "";
+  }
+  return raw;
+}
+
 async function carregarCatalogoAmplo() {
   try {
     const resp = await fetch("./data/catalogo.json", { cache: "no-store" });
@@ -212,10 +216,11 @@ async function carregarCatalogoAmplo() {
       const dados = await resp.json();
       if (Array.isArray(dados) && dados.length > 0) {
         const validos = dados.filter((item) => item && item.id && item.personagem && item.imagem);
-        const mapa = new Map(CATALOGO_RESERVA.map((item) => [item.id, item]));
+        const mapa = new Map();
         validos.forEach((item) => {
           mapa.set(item.id, {
             ...item,
+            imagem: resolverImagemLocalCatalogo(item.imagem, item.id) || item.imagem,
             classe: normalizarClasse(item.classe, item.id)
           });
         });
@@ -346,6 +351,9 @@ function sortearBorda(tipoPacote) {
 
 function sortearItemPonderado(itens, seletorPeso) {
   const total = itens.reduce((soma, item) => soma + seletorPeso(item), 0);
+  if (total <= 0) {
+    return itens[Math.floor(Math.random() * itens.length)];
+  }
   let r = Math.random() * total;
   for (const item of itens) {
     r -= seletorPeso(item);
@@ -391,7 +399,10 @@ function rolarIntervaloComVies(min, max, vies = 1) {
   const hi = Math.max(min, max);
   if (lo === hi) return lo;
   const u = Math.random();
-  const curvo = vies >= 0 ? Math.pow(u, 1 / (1 + vies * 0.45)) : 1 - Math.pow(1 - u, 1 / (1 + Math.abs(vies) * 0.45));
+  const curvo =
+    vies >= 0
+      ? Math.pow(u, 1 / (1 + vies * 0.45))
+      : 1 - Math.pow(1 - u, 1 / (1 + Math.abs(vies) * 0.45));
   return Math.round(lo + (hi - lo) * curvo);
 }
 
@@ -422,7 +433,7 @@ function simularRolagemCartaNoSlot(carta, classeSlot, bonusExtra = 0) {
   const ryous = rolarIntervaloComVies(minRol, maxRol, vies);
   const chanceMaximaPercent = Math.min(
     95,
-    Math.round((nivel * 18 + (classeCarta === classeSlot ? 22 : 6) + bonusExtra * 3))
+    Math.round(nivel * 18 + (classeCarta === classeSlot ? 22 : 6) + bonusExtra * 3)
   );
 
   return {
@@ -481,7 +492,7 @@ function formatarDuracao(ms) {
 }
 
 function gerarImagemFallback(personagem, anime, cor = "#ffd23f") {
-  const chave = `${personagem || "?"}|${anime || "Anime"}|${cor}`;
+  const chave = `${personagem}|${anime}|${cor}`;
   if (fallbackImagemCache.has(chave)) {
     return fallbackImagemCache.get(chave);
   }
@@ -539,13 +550,19 @@ function normalizarBuscaCatalogo(texto = "") {
 }
 
 function localizarCatalogoCard(carta = {}) {
-  const idBusca = normalizarBuscaCatalogo(carta.characterId || carta.id || "");
+  const rawId = normalizarBuscaCatalogo(carta.characterId || carta.id || "");
+  const idBusca = ALIAS_ID_CATALOGO[rawId] || rawId;
   if (idBusca) {
     const porId = CATALOGO.find((item) => normalizarBuscaCatalogo(item.id) === idBusca);
     if (porId) return porId;
   }
   const nomeBusca = normalizarBuscaCatalogo(carta.personagem || "");
   if (!nomeBusca) return null;
+  const aliasNome = ALIAS_ID_CATALOGO[nomeBusca];
+  if (aliasNome) {
+    const porAlias = CATALOGO.find((item) => normalizarBuscaCatalogo(item.id) === aliasNome);
+    if (porAlias) return porAlias;
+  }
   return (
     CATALOGO.find((item) => normalizarBuscaCatalogo(item.personagem) === nomeBusca) ||
     CATALOGO.find((item) => normalizarBuscaCatalogo(item.personagem).includes(nomeBusca)) ||
@@ -565,7 +582,7 @@ function serializarCartaParaTroca(carta) {
     classe: normalizarClasse(carta.classe, carta.characterId || catalogoItem?.id),
     borda: Math.min(3, Math.max(1, Number(carta.borda) || 1)),
     print: Math.max(1, Number(carta.print) || 1),
-    imagem: carta.imagem || catalogoItem?.imagem || "",
+    imagem: catalogoItem?.imagem || carta.imagem || "",
     hue: carta.hue || catalogoItem?.hue || 210
   };
 }
@@ -606,9 +623,23 @@ function criarCardHtml(carta, extraClasses = "") {
   const classeKey = normalizarClasse(carta.classe, carta.characterId || catalogoItem?.id);
   const classeInfo = CLASSES_INFO[classeKey] || CLASSES_INFO.atacante;
   const fallbackSrc = gerarImagemFallback(personagemFinal, animeFinal, corBorda);
+
+  const imagemCatalogoLocal = resolverImagemLocalCatalogo(
+    catalogoItem?.imagem,
+    catalogoItem?.id || carta.characterId
+  );
+  const imagemCartaLocal = resolverImagemLocalCatalogo(
+    carta.imagem,
+    carta.characterId || catalogoItem?.id
+  );
   const imagemValida =
-    catalogoItem?.imagem ||
-    (carta.imagem && !carta.imagem.includes("placehold.co") && carta.imagem) ||
+    imagemCatalogoLocal ||
+    imagemCartaLocal ||
+    (catalogoItem?.imagem && !catalogoItem.imagem.includes("anilist.co") && catalogoItem.imagem) ||
+    (carta.imagem &&
+      !carta.imagem.includes("placehold.co") &&
+      !carta.imagem.includes("anilist.co") &&
+      carta.imagem) ||
     fallbackSrc;
 
   const estrelas = "★".repeat(nivel);
@@ -640,6 +671,12 @@ async function garantirPerfilUsuario(user, nomeInformado = "") {
   const userRef = doc(db, "users", user.uid);
   const snap = await getDoc(userRef);
 
+  const nomeFinal =
+    nomeInformado ||
+    user.displayName ||
+    user.email?.split("@")[0] ||
+    "Jogador";
+
   if (!snap.exists()) {
     let playerId = gerarPlayerId();
     for (let i = 0; i < 6; i++) {
@@ -651,8 +688,8 @@ async function garantirPerfilUsuario(user, nomeInformado = "") {
     const agora = Date.now();
     const novoPerfil = {
       uid: user.uid,
-      nome: (nomeInformado || user.displayName || user.email?.split("@")[0] || "Jogador").trim(),
-      email: (user.email || "").toLowerCase(),
+      nome: nomeFinal,
+      email: user.email || "",
       playerId,
       pontos: 250,
       vitrineIds: [],
@@ -942,46 +979,37 @@ async function abrirPacoteFirestore(tipoPacote, quantidade, custo) {
 
     const novaCartaRef = doc(collection(db, "cards"));
     return {
-      id: novaCartaRef.id || `temp-${Date.now()}-${idx}`,
+      id: novaCartaRef.id,
       _docRef: novaCartaRef,
       characterId: base.id,
       anime: base.anime,
       personagem: base.personagem,
-      raridade: base.raridade,
-      classe,
+      raridade: base.raridade || "comum",
+      classe: normalizarClasse(classe, base.id),
       imagem: base.imagem,
       hue: base.hue || 42,
       print: proximoPrint,
       borda,
       ownerId: usuarioAtual.uid,
-      inTrade: false
+      inTrade: false,
+      _ordem: idx
     };
   });
 
-  minhasCartas = [...minhasCartas, ...cartasCriadas];
-  if (custo > 0) {
-    perfilAtual.pontos = Math.max(0, (perfilAtual.pontos || 0) - custo);
-  }
-  if (tipoPacote === "gratis" && !semLimite) {
-    perfilAtual.ultimoResgateGratis = Date.now();
-  }
+  const agoraMs = Date.now();
+  const novoSaldo = custo > 0 ? Math.max(0, (perfilAtual.pontos || 0) - custo) : perfilAtual.pontos || 0;
+  if (custo > 0) perfilAtual.pontos = novoSaldo;
+  if (tipoPacote === "gratis" && !semLimite) perfilAtual.ultimoResgateGratis = agoraMs;
 
+  const cartasParaEstado = cartasCriadas.map(({ _docRef, _ordem, ...c }) => c);
+  minhasCartas = [...minhasCartas, ...cartasParaEstado];
   render();
-  abrirModalRevelacao(cartasCriadas);
+  abrirModalRevelacao(cartasParaEstado);
 
   try {
     await runTransaction(db, async (tx) => {
       const userRef = doc(db, "users", usuarioAtual.uid);
       const userSnap = await tx.get(userRef);
-      const dadosUser = userSnap.data() || {};
-      const saldoServidor =
-        semLimite && custo > 0 && (dadosUser.pontos || 0) < custo
-          ? Math.max(600, custo + 300)
-          : (dadosUser.pontos || 0);
-
-      if (custo > 0 && saldoServidor < custo) {
-        throw new Error("Saldo de Ryous insuficiente no servidor.");
-      }
 
       const idsUnicos = [...new Set(cartasCriadas.map((c) => c.characterId))];
       const snapsPrints = await Promise.all(
@@ -990,17 +1018,17 @@ async function abrirPacoteFirestore(tipoPacote, quantidade, custo) {
 
       const contadorServidor = new Map();
       idsUnicos.forEach((id, i) => {
-        const atual = snapsPrints[i]?.exists() ? snapsPrints[i].data().ultimoPrint || 0 : 0;
+        const atual = snapsPrints[i]?.exists() ? Number(snapsPrints[i].data().ultimoPrint || 0) : 0;
         contadorServidor.set(id, atual);
       });
 
-      for (const carta of cartasCriadas) {
-        const prox = contadorServidor.get(carta.characterId) + 1;
-        contadorServidor.set(carta.characterId, prox);
-        ultimoPrintCache.set(carta.characterId, prox);
-        carta.print = prox;
+      for (const c of cartasCriadas) {
+        const prox = (contadorServidor.get(c.characterId) || 0) + 1;
+        contadorServidor.set(c.characterId, prox);
+        ultimoPrintCache.set(c.characterId, prox);
+        c.print = prox;
 
-        const { _docRef, ...payload } = carta;
+        const { _docRef, _ordem, ...payload } = c;
         tx.set(_docRef, {
           ...payload,
           print: prox,
@@ -1012,26 +1040,26 @@ async function abrirPacoteFirestore(tipoPacote, quantidade, custo) {
         tx.set(doc(db, "characterPrints", charId), { ultimoPrint }, { merge: true });
       }
 
+      const dadosUser = userSnap.data() || {};
       const updates = {};
       if (custo > 0) {
-        updates.pontos = saldoServidor - custo;
+        const saldoAtualServidor = Number(dadosUser.pontos ?? saldoAntes);
+        updates.pontos = Math.max(0, saldoAtualServidor - custo);
       }
       if (tipoPacote === "gratis" && !semLimite) {
-        updates.ultimoResgateGratis = Date.now();
+        updates.ultimoResgateGratis = agoraMs;
       }
       if (Object.keys(updates).length > 0) {
         tx.update(userRef, updates);
       }
     });
 
-    cartasCriadas.forEach((c) => {
-      const badge = document.querySelector(`#modal .card[data-card-id="${c.id}"] .card-print-badge`);
-      if (badge) badge.textContent = formatarPrint(c.print);
-    });
+    for (const c of cartasCriadas) {
+      const local = minhasCartas.find((m) => m.id === c.id);
+      if (local) local.print = c.print;
+    }
   } catch (err) {
-    console.error("Erro ao sincronizar pacote no Firestore:", err);
-    mostrarToast(err?.message || "Erro ao salvar pacote no servidor.");
-    await carregarDadosJogo();
+    console.warn("Sincronização em segundo plano do pacote:", err);
   }
 }
 
@@ -1072,20 +1100,13 @@ async function buscarJogadorPorId(codigoInformado = null, limparSelecao = true) 
     jogadorAlvo = null;
     cartasAlvo = [];
     render();
-return;
+    return;
   }
 
   jogadorAlvo = snapUser.docs[0].data();
   const qAlvo = query(collection(db, "cards"), where("ownerId", "==", jogadorAlvo.uid));
   const snapAlvo = await getDocs(qAlvo);
-  cartasAlvo = snapAlvo.docs.map((d) => {
-    const data = d.data();
-    return {
-      id: d.id,
-      ...data,
-      classe: normalizarClasse(data.classe, data.characterId)
-    };
-  });
+  cartasAlvo = snapAlvo.docs.map((d) => ({ id: d.id, ...d.data() }));
 
   if (statusEl) {
     statusEl.textContent = `Jogador: ${jogadorAlvo.nome} (ID: ${jogadorAlvo.playerId}) • ${cartasAlvo.length} carta(s)`;
@@ -1703,7 +1724,7 @@ function renderColecao(app) {
             anime: item.anime,
             personagem: item.personagem,
             raridade: item.raridade,
-            classe: item.classe || "atacante",
+            classe: normalizarClasse(item.classe, item.id),
             imagem: item.imagem,
             hue: item.hue || 210,
             print: 1,
@@ -2140,4 +2161,4 @@ onAuthStateChanged(auth, async (user) => {
   } finally {
     carregandoSessao = false;
   }
-}); 
+});
