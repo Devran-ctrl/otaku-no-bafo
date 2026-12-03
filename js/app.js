@@ -1,0 +1,1621 @@
+import { auth, db } from "./firebase.js";
+import {
+  createUserWithEmailAndPassword,
+  signInWithEmailAndPassword,
+  signOut,
+  onAuthStateChanged
+} from "https://www.gstatic.com/firebasejs/11.6.0/firebase-auth.js";
+import {
+  collection,
+  doc,
+  getDoc,
+  getDocs,
+  setDoc,
+  updateDoc,
+  query,
+  where,
+  runTransaction,
+  serverTimestamp
+} from "https://www.gstatic.com/firebasejs/11.6.0/firebase-firestore.js";
+
+const TRINTA_MINUTOS_MS = 30 * 60 * 1000;
+const UMA_HORA_MS = 60 * 60 * 1000;
+const CACHE_CATALOGO_KEY = "otaku_bafo_catalogo_local_v1";
+
+const PRECO_PACOTE_CLASSICO = 130;
+const PRECO_PACOTE_PREMIUM = 350;
+
+const CLASSES_INFO = {
+  tanque: { label: "Tanque", icone: "🛡️" },
+  atacante: { label: "Atacante", icone: "⚔️" },
+  suporte: { label: "Suporte", icone: "⭐" }
+};
+
+const SLOTS_TIME_DEF = [
+  { key: "tanque1", classe: "tanque", titulo: "Tanque 1" },
+  { key: "tanque2", classe: "tanque", titulo: "Tanque 2" },
+  { key: "atacante1", classe: "atacante", titulo: "Atacante 1" },
+  { key: "atacante2", classe: "atacante", titulo: "Atacante 2" },
+  { key: "suporte1", classe: "suporte", titulo: "Suporte 1" },
+  { key: "suporte2", classe: "suporte", titulo: "Suporte 2" }
+];
+
+const FAIXAS_POR_ESTRELA = {
+  1: {
+    minima: [1, 5],
+    media: [6, 10],
+    maxima: [11, 16],
+    chanceMaximaIdeal: 0.22,
+    chanceMaximaFora: 0.10,
+    multEstrela: 1.0
+  },
+  2: {
+    minima: [1, 10],
+    media: [11, 20],
+    maxima: [21, 32],
+    chanceMaximaIdeal: 0.34,
+    chanceMaximaFora: 0.14,
+    multEstrela: 1.12
+  },
+  3: {
+    minima: [1, 18],
+    media: [19, 35],
+    maxima: [36, 55],
+    chanceMaximaIdeal: 0.52,
+    chanceMaximaFora: 0.18,
+    multEstrela: 1.22
+  }
+};
+
+const EMAILS_SEM_LIMITE = new Set([
+  "cristianerlon@gmail.com"
+]);
+
+function ehContaSemLimite() {
+  const email = (usuarioAtual?.email || perfilAtual?.email || "").trim().toLowerCase();
+  return Boolean(email && EMAILS_SEM_LIMITE.has(email));
+}
+
+const CATALOGO_RESERVA = [
+  {
+    id: "luffy",
+    anime: "One Piece",
+    personagem: "Monkey D. Luffy",
+    raridade: "protagonista",
+    classe: "atacante",
+    pesoClassico: 8,
+    pesoPremium: 20,
+    cor: "#facc15",
+    hue: 48,
+    imagem: "https://s4.anilist.co/file/anilistcdn/character/large/b40-MN0L1S4v0p7n.png"
+  },
+  {
+    id: "naruto",
+    anime: "Naruto",
+    personagem: "Naruto Uzumaki",
+    raridade: "protagonista",
+    classe: "atacante",
+    pesoClassico: 8,
+    pesoPremium: 20,
+    cor: "#fb923c",
+    hue: 24,
+    imagem: "https://s4.anilist.co/file/anilistcdn/character/large/b17-I7eW4b2x8Z1k.png"
+  },
+  {
+    id: "frieren",
+    anime: "Sousou no Frieren",
+    personagem: "Frieren",
+    raridade: "protagonista",
+    classe: "suporte",
+    pesoClassico: 10,
+    pesoPremium: 22,
+    cor: "#38bdf8",
+    hue: 199,
+    imagem: "https://s4.anilist.co/file/anilistcdn/character/large/b176754-2kG8p9L1m3n4.jpg"
+  },
+  {
+    id: "kobeni",
+    anime: "Chainsaw Man",
+    personagem: "Kobeni Higashiyama",
+    raridade: "comum",
+    classe: "tanque",
+    pesoClassico: 18,
+    pesoPremium: 12,
+    cor: "#c084fc",
+    hue: 271,
+    imagem: "https://s4.anilist.co/file/anilistcdn/character/large/b137010-6xP2v9K4m7n1.png"
+  },
+  {
+    id: "krillin",
+    anime: "Dragon Ball",
+    personagem: "Kuririn",
+    raridade: "comum",
+    classe: "suporte",
+    pesoClassico: 18,
+    pesoPremium: 12,
+    cor: "#f97316",
+    hue: 20,
+    imagem: "https://s4.anilist.co/file/anilistcdn/character/large/b2462-8wM4n2L9p5q1.jpg"
+  }
+];
+
+let CATALOGO = [...CATALOGO_RESERVA];
+let usuarioAtual = null;
+let perfilAtual = null;
+let minhasCartas = [];
+let jogadorAlvo = null;
+let cartasAlvo = [];
+let ofertadasIds = new Set();
+let solicitadasIds = new Set();
+let contrapropostaOrigemId = null;
+let abaTrocas = "recebidas";
+let slotAtivoSelecao = null;
+let filtroClasseSlot = "todas";
+let ordenacaoEstrelasSlot = "padrao";
+let ultimoResultadoColeta = null;
+let carregandoSessao = false;
+
+const ultimoPrintCache = new Map();
+const fallbackImagemCache = new Map();
+
+function normalizarClasse(classe, characterId = "") {
+  if (classe && CLASSES_INFO[classe]) return classe;
+  const item = CATALOGO.find((c) => c.id === characterId);
+  if (item?.classe && CLASSES_INFO[item.classe]) return item.classe;
+  const lista = ["tanque", "atacante", "suporte"];
+  let hash = 0;
+  const str = String(characterId || "carta");
+  for (let i = 0; i < str.length; i++) hash = (hash + str.charCodeAt(i) * (i + 1)) % 997;
+  return lista[hash % lista.length];
+}
+
+function criarTimeSlotsVazio() {
+  return {
+    tanque1: null,
+    tanque2: null,
+    atacante1: null,
+    atacante2: null,
+    suporte1: null,
+    suporte2: null
+  };
+}
+
+function obterTimeSlots(perfil = perfilAtual) {
+  const base = criarTimeSlotsVazio();
+  if (!perfil) return base;
+
+  if (perfil.timeSlots && typeof perfil.timeSlots === "object") {
+    for (const def of SLOTS_TIME_DEF) {
+      base[def.key] = perfil.timeSlots[def.key] || null;
+    }
+    return base;
+  }
+
+  if (Array.isArray(perfil.vitrineIds)) {
+    perfil.vitrineIds.slice(0, 6).forEach((cardId, idx) => {
+      if (SLOTS_TIME_DEF[idx]) base[SLOTS_TIME_DEF[idx].key] = cardId;
+    });
+  }
+  return base;
+}
+
+function obterIdsNoTime(perfil = perfilAtual) {
+  const slots = obterTimeSlots(perfil);
+  return Object.values(slots).filter(Boolean);
+}
+
+async function carregarCatalogoAmplo() {
+  try {
+    const resp = await fetch("./data/catalogo.json", { cache: "no-store" });
+    if (resp.ok) {
+      const dados = await resp.json();
+      if (Array.isArray(dados) && dados.length > 0) {
+        CATALOGO = dados.filter((item) => item && item.id && item.personagem && item.imagem);
+        try {
+          sessionStorage.setItem(CACHE_CATALOGO_KEY, JSON.stringify(CATALOGO));
+        } catch (_) {}
+        if (CATALOGO.length > 0) return;
+      }
+    }
+  } catch (err) {
+    console.warn("Não foi possível ler ./data/catalogo.json, tentando cache/reserva:", err);
+  }
+
+  try {
+    const cachedRaw = sessionStorage.getItem(CACHE_CATALOGO_KEY);
+    if (cachedRaw) {
+      const parsed = JSON.parse(cachedRaw);
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        CATALOGO = parsed;
+        return;
+      }
+    }
+  } catch (_) {}
+
+  CATALOGO = [...CATALOGO_RESERVA];
+}
+
+function mostrarToast(msg) {
+  const toast = document.getElementById("toast");
+  if (!toast) return;
+  toast.textContent = msg;
+  toast.style.display = "block";
+  clearTimeout(mostrarToast._timer);
+  mostrarToast._timer = setTimeout(() => {
+    toast.style.display = "none";
+  }, 2600);
+}
+
+window.copiarMeuId = function copiarMeuId() {
+  const id = perfilAtual?.playerId;
+  if (!id) return;
+  navigator.clipboard?.writeText(id).catch(() => {});
+  mostrarToast(`ID ${id} copiado!`);
+};
+
+window.sairConta = async function sairConta() {
+  try {
+    await signOut(auth);
+  } catch (err) {
+    console.error("Erro ao sair:", err);
+    mostrarToast("Não foi possível sair da conta.");
+  }
+};
+
+function gerarPlayerId() {
+  const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  let codigo = "";
+  for (let i = 0; i < 6; i++) {
+    codigo += chars.charAt(Math.floor(Math.random() * chars.length));
+  }
+  return codigo;
+}
+
+function saudacaoPorHora() {
+  const hora = new Date().getHours();
+  if (hora < 12) return "Bom dia";
+  if (hora < 18) return "Boa tarde";
+  return "Boa noite";
+}
+
+function sortearClasseCarta(itemCatalogo = null) {
+  if (itemCatalogo?.classe && CLASSES_INFO[itemCatalogo.classe]) {
+    return itemCatalogo.classe;
+  }
+  const r = Math.random();
+  if (r < 1 / 3) return "tanque";
+  if (r < 2 / 3) return "atacante";
+  return "suporte";
+}
+
+function sortearBorda(tipoPacote) {
+  const r = Math.random();
+
+  if (tipoPacote === "premium") {
+    // 1★: 45% | 2★: 38% | 3★: 17%
+    if (r < 0.17) return 3;
+    if (r < 0.55) return 2;
+    return 1;
+  }
+
+  if (tipoPacote === "classico") {
+    // 1★: 70% | 2★: 23% | 3★: 7%
+    if (r < 0.07) return 3;
+    if (r < 0.30) return 2;
+    return 1;
+  }
+
+  // Pacote grátis: 1★: 82% | 2★: 15% | 3★: 3%
+  if (r < 0.03) return 3;
+  if (r < 0.18) return 2;
+  return 1;
+}
+
+function sortearItemPonderado(itens, seletorPeso) {
+  const total = itens.reduce((soma, item) => soma + seletorPeso(item), 0);
+  let r = Math.random() * total;
+  for (const item of itens) {
+    r -= seletorPeso(item);
+    if (r <= 0) return item;
+  }
+  return itens[itens.length - 1];
+}
+
+function sortearCartasPacote(tipoPacote, quantidade, cartasAtuais = []) {
+  const idsNoPacote = new Set();
+  const resultado = [];
+
+  for (let i = 0; i < quantidade; i++) {
+    let pool = CATALOGO.filter((item) => !idsNoPacote.has(item.id));
+    if (pool.length === 0) pool = [...CATALOGO];
+
+    // Chance igual para todos os personagens do catálogo; a raridade fica na borda por pacote
+    const ponderados = pool.map((item) => ({
+      item,
+      peso: 1
+    }));
+
+    const escolhido = sortearItemPonderado(ponderados, (p) => p.peso).item;
+    idsNoPacote.add(escolhido.id);
+
+    resultado.push({
+      base: escolhido,
+      borda: sortearBorda(tipoPacote),
+      classe: sortearClasseCarta(escolhido)
+    });
+  }
+
+  return resultado;
+}
+
+function rolarIntervaloComVies(min, max, vies = 1) {
+  if (max <= min) return min;
+  const u = Math.random();
+  const ajustado = Math.pow(u, 1 / Math.max(0.25, vies));
+  return Math.round(min + ajustado * (max - min));
+}
+
+function calcularBonusDuplaSlot(slots, classeSlot) {
+  const keysDaClasse = SLOTS_TIME_DEF.filter((s) => s.classe === classeSlot).map((s) => s.key);
+  let encaixesIdeais = 0;
+  for (const k of keysDaClasse) {
+    const cardId = slots[k];
+    if (!cardId) continue;
+    const carta = minhasCartas.find((c) => c.id === cardId);
+    if (carta && normalizarClasse(carta.classe, carta.characterId) === classeSlot) {
+      encaixesIdeais += 1;
+    }
+  }
+  return encaixesIdeais === 2 ? 0.04 : 0;
+}
+
+function simularRolagemCartaNoSlot(carta, classeSlot, bonusExtra = 0) {
+  const estrelas = Math.min(3, Math.max(1, Number(carta?.borda) || 1));
+  const config = FAIXAS_POR_ESTRELA[estrelas];
+  const classeCarta = normalizarClasse(carta?.classe, carta?.characterId);
+  const noSlotIdeal = classeCarta === classeSlot;
+
+  const baseChanceMax = noSlotIdeal ? config.chanceMaximaIdeal : config.chanceMaximaFora;
+  const chanceMaxima = Math.min(0.90, Math.max(0.05, baseChanceMax + bonusExtra));
+
+  const restante = 1 - chanceMaxima;
+  const proporcaoMedia = noSlotIdeal ? 0.65 : 0.30;
+  const chanceMedia = restante * proporcaoMedia;
+
+  const r = Math.random();
+  let faixaEscolhida = "minima";
+  let intervalo = config.minima;
+
+  if (r < chanceMaxima) {
+    faixaEscolhida = "maxima";
+    intervalo = config.maxima;
+  } else if (r < chanceMaxima + chanceMedia) {
+    faixaEscolhida = "media";
+    intervalo = config.media;
+  }
+
+  const viesDado = noSlotIdeal ? 1.35 : 0.75;
+  const valorBaseRolado = rolarIntervaloComVies(intervalo[0], intervalo[1], viesDado);
+
+  const multSlot = noSlotIdeal ? 1.08 : 0.85;
+  const ryous = Math.max(1, Math.round(valorBaseRolado * config.multEstrela * multSlot));
+
+  return {
+    ryous,
+    faixa: faixaEscolhida,
+    noSlotIdeal,
+    chanceMaximaPercent: Math.round(chanceMaxima * 100),
+    valorBaseRolado
+  };
+}
+
+function estimarPotencialCartaNoSlot(carta, classeSlot, bonusExtra = 0) {
+  const estrelas = Math.min(3, Math.max(1, Number(carta?.borda) || 1));
+  const config = FAIXAS_POR_ESTRELA[estrelas];
+  const classeCarta = normalizarClasse(carta?.classe, carta?.characterId);
+  const noSlotIdeal = classeCarta === classeSlot;
+
+  const baseChanceMax = noSlotIdeal ? config.chanceMaximaIdeal : config.chanceMaximaFora;
+  const chanceMaxima = Math.min(0.90, Math.max(0.05, baseChanceMax + bonusExtra));
+  const multTotal = config.multEstrela * (noSlotIdeal ? 1.08 : 0.85);
+
+  const minEstimado = Math.max(1, Math.round(config.minima[0] * multTotal));
+  const maxEstimado = Math.max(minEstimado, Math.round(config.maxima[1] * multTotal));
+
+  return {
+    noSlotIdeal,
+    chanceMaximaPercent: Math.round(chanceMaxima * 100),
+    minEstimado,
+    maxEstimado
+  };
+}
+
+function calcularCiclosCompletosHora() {
+  if (!perfilAtual) return { ciclos: 0, restanteMs: UMA_HORA_MS };
+  const ultima = perfilAtual.ultimaColetaVitrine || perfilAtual.ultimoResgateGratis || Date.now();
+  const decorrido = Math.max(0, Date.now() - ultima);
+  const ciclos = Math.floor(decorrido / UMA_HORA_MS);
+  const restanteMs = UMA_HORA_MS - (decorrido % UMA_HORA_MS);
+  return { ciclos, restanteMs };
+}
+
+function estimarFaixaTimePorHora() {
+  const slots = obterTimeSlots(perfilAtual);
+  let minTotal = 0;
+  let maxTotal = 0;
+
+  for (const def of SLOTS_TIME_DEF) {
+    const cardId = slots[def.key];
+    if (!cardId) continue;
+    const carta = minhasCartas.find((c) => c.id === cardId);
+    if (!carta) continue;
+    const bonusDupla = calcularBonusDuplaSlot(slots, def.classe);
+    const est = estimarPotencialCartaNoSlot(carta, def.classe, bonusDupla);
+    minTotal += est.minEstimado;
+    maxTotal += est.maxEstimado;
+  }
+
+  return { minTotal, maxTotal };
+}
+
+function formatarDuracao(ms) {
+  const totalSeg = Math.max(0, Math.ceil(ms / 1000));
+  const min = Math.floor(totalSeg / 60);
+  const seg = totalSeg % 60;
+  return `${String(min).padStart(2, "0")}:${String(seg).padStart(2, "0")}`;
+}
+
+function gerarImagemFallback(personagem, anime, cor = "#ffd23f") {
+  const chave = `${personagem || "?"}|${anime || "Anime"}|${cor}`;
+  if (fallbackImagemCache.has(chave)) {
+    return fallbackImagemCache.get(chave);
+  }
+
+  const canvas = document.createElement("canvas");
+  canvas.width = 300;
+  canvas.height = 420;
+  const ctx = canvas.getContext("2d");
+
+  const grad = ctx.createLinearGradient(0, 0, 300, 420);
+  grad.addColorStop(0, "#1e293b");
+  grad.addColorStop(1, "#090d16");
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 300, 420);
+
+  ctx.beginPath();
+  ctx.arc(150, 165, 70, 0, Math.PI * 2);
+  ctx.fillStyle = "rgba(255, 255, 255, 0.08)";
+  ctx.fill();
+
+  ctx.strokeStyle = cor;
+  ctx.lineWidth = 3;
+  ctx.stroke();
+
+  ctx.fillStyle = cor;
+  ctx.font = "bold 58px system-ui, sans-serif";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText((personagem || "?").charAt(0).toUpperCase(), 150, 168);
+
+  ctx.fillStyle = "#f8fafc";
+  ctx.font = "bold 19px system-ui, sans-serif";
+  ctx.fillText(personagem || "Personagem", 150, 275);
+
+  ctx.fillStyle = "#94a3b8";
+  ctx.font = "13px system-ui, sans-serif";
+  ctx.fillText(anime || "Anime", 150, 302);
+
+  const dataUrl = canvas.toDataURL("image/png");
+  fallbackImagemCache.set(chave, dataUrl);
+  return dataUrl;
+}
+
+function formatarPrint(printNum) {
+  const num = Math.max(1, Number(printNum) || 1);
+  return `#${String(num).padStart(2, "0")}`;
+}
+
+function criarCardHtml(carta, extraClasses = "") {
+  const catalogoItem = CATALOGO.find((item) => item.id === carta.characterId);
+  const nivel = Math.min(3, Math.max(1, Number(carta.borda) || 1));
+  const corBorda = nivel === 3 ? "#fde047" : nivel === 2 ? "#38bdf8" : "#94a3b8";
+  const hue = carta.hue || catalogoItem?.hue || 210;
+  const classeKey = normalizarClasse(carta.classe, carta.characterId);
+  const classeInfo = CLASSES_INFO[classeKey] || CLASSES_INFO.atacante;
+  const fallbackSrc = gerarImagemFallback(carta.personagem, carta.anime, corBorda);
+  const imagemValida =
+    catalogoItem?.imagem ||
+    (carta.imagem && !carta.imagem.includes("placehold.co") && carta.imagem) ||
+    fallbackSrc;
+
+  const estrelas = "★".repeat(nivel);
+  const printLabel = formatarPrint(carta.print);
+
+  return `
+    <div class="card r${nivel} ${extraClasses}" style="--h:${hue};--rc:${corBorda}" data-card-id="${carta.id}">
+      <div class="card-class-badge" title="Classe: ${classeInfo.label}">${classeInfo.icone}</div>
+      <div class="card-print-badge" title="Impressão da carta">${printLabel}</div>
+      <div class="art">
+        <img
+          class="card-art-img"
+          src="${imagemValida}"
+          alt="${carta.personagem}"
+          onerror="if(this.src!==this.dataset.fb){this.src=this.dataset.fb}"
+          data-fb="${fallbackSrc}"
+        >
+      </div>
+      <div class="card-footer">
+        <div class="nm">${carta.personagem}</div>
+        <div class="anime-sub">${carta.anime}</div>
+        <div class="st">${estrelas}</div>
+      </div>
+    </div>
+  `;
+}
+
+async function garantirPerfilUsuario(user, nomeInformado = "") {
+  const userRef = doc(db, "users", user.uid);
+  const snap = await getDoc(userRef);
+
+  if (!snap.exists()) {
+    const nomeFinal = nomeInformado.trim() || user.email?.split("@")[0] || "Jogador";
+    const novoPerfil = {
+      uid: user.uid,
+      playerId: gerarPlayerId(),
+      nome: nomeFinal,
+      nomeLower: nomeFinal.toLowerCase(),
+      email: user.email || "",
+      pontos: 150,
+      ultimoResgateGratis: 0,
+      ultimaColetaVitrine: Date.now(),
+      timeSlots: criarTimeSlotsVazio()
+    };
+    await setDoc(userRef, novoPerfil);
+    return novoPerfil;
+  }
+
+  const dados = snap.data();
+  const updates = {};
+  if (!dados.playerId) {
+    dados.playerId = gerarPlayerId();
+    updates.playerId = dados.playerId;
+  }
+  if (!dados.nomeLower && dados.nome) {
+    dados.nomeLower = String(dados.nome).trim().toLowerCase();
+    updates.nomeLower = dados.nomeLower;
+  }
+  if (!dados.timeSlots) {
+    dados.timeSlots = obterTimeSlots(dados);
+    updates.timeSlots = dados.timeSlots;
+  }
+  if (!dados.ultimaColetaVitrine) {
+    dados.ultimaColetaVitrine = Date.now();
+    updates.ultimaColetaVitrine = dados.ultimaColetaVitrine;
+  }
+  if (Object.keys(updates).length > 0) {
+    await updateDoc(userRef, updates);
+  }
+  return dados;
+}
+
+async function carregarDadosJogo() {
+  if (!usuarioAtual) return;
+  await carregarCatalogoAmplo();
+  perfilAtual = await garantirPerfilUsuario(usuarioAtual);
+
+  const qMinhas = query(collection(db, "cards"), where("ownerId", "==", usuarioAtual.uid));
+  const snapMinhas = await getDocs(qMinhas);
+  minhasCartas = snapMinhas.docs.map((d) => {
+    const data = d.data();
+    return {
+      id: d.id,
+      ...data,
+      classe: normalizarClasse(data.classe, data.characterId)
+    };
+  });
+
+  const slots = obterTimeSlots(perfilAtual);
+  const idsValidos = new Set(minhasCartas.map((c) => c.id));
+  let alterouSlot = false;
+  for (const def of SLOTS_TIME_DEF) {
+    if (slots[def.key] && !idsValidos.has(slots[def.key])) {
+      slots[def.key] = null;
+      alterouSlot = true;
+    }
+  }
+  if (alterouSlot) {
+    perfilAtual.timeSlots = slots;
+    await updateDoc(doc(db, "users", usuarioAtual.uid), { timeSlots: slots });
+  }
+
+  if (jogadorAlvo) {
+    const qAlvo = query(collection(db, "cards"), where("ownerId", "==", jogadorAlvo.uid));
+    const snapAlvo = await getDocs(qAlvo);
+    cartasAlvo = snapAlvo.docs.map((d) => {
+      const data = d.data();
+      return {
+        id: d.id,
+        ...data,
+        classe: normalizarClasse(data.classe, data.characterId)
+      };
+    });
+  }
+
+  render();
+}
+
+async function atribuirCartaAoSlot(slotKey, cartaId) {
+  if (!perfilAtual || !usuarioAtual) return;
+  const slots = obterTimeSlots(perfilAtual);
+
+  for (const def of SLOTS_TIME_DEF) {
+    if (slots[def.key] === cartaId) {
+      slots[def.key] = null;
+    }
+  }
+
+  slots[slotKey] = cartaId || null;
+  slotAtivoSelecao = null;
+
+  await updateDoc(doc(db, "users", usuarioAtual.uid), { timeSlots: slots });
+  perfilAtual.timeSlots = slots;
+  mostrarToast(cartaId ? "Carta escalada no time!" : "Slot esvaziado.");
+  render();
+}
+
+async function coletarRyousTime() {
+  if (!usuarioAtual || !perfilAtual) return;
+  const semLimite = ehContaSemLimite();
+  const { ciclos } = calcularCiclosCompletosHora();
+  const ciclosEfetivos = semLimite ? Math.max(1, ciclos) : ciclos;
+
+  if (ciclosEfetivos <= 0) {
+    mostrarToast("Aguarde completar 1 hora para coletar os Ryous do seu time.");
+    return;
+  }
+
+  const slots = obterTimeSlots(perfilAtual);
+  let totalGerado = 0;
+  const detalhes = [];
+
+  for (let c = 0; c < ciclosEfetivos; c++) {
+    for (const def of SLOTS_TIME_DEF) {
+      const cardId = slots[def.key];
+      if (!cardId) continue;
+      const carta = minhasCartas.find((item) => item.id === cardId);
+      if (!carta) continue;
+
+      const bonusDupla = calcularBonusDuplaSlot(slots, def.classe);
+      const res = simularRolagemCartaNoSlot(carta, def.classe, bonusDupla);
+      totalGerado += res.ryous;
+
+      if (c === ciclosEfetivos - 1) {
+        detalhes.push(
+          `${def.titulo}: ${carta.personagem} (${res.ryous} Ryous • faixa ${res.faixa}, chance máx. ${res.chanceMaximaPercent}%)`
+        );
+      }
+    }
+  }
+
+  if (totalGerado <= 0) {
+    mostrarToast("Escale cartas nos 6 slots do seu time para gerar Ryous.");
+    return;
+  }
+
+  await runTransaction(db, async (tx) => {
+    const userRef = doc(db, "users", usuarioAtual.uid);
+    const snap = await tx.get(userRef);
+    const dados = snap.data() || {};
+    tx.update(userRef, {
+      pontos: (dados.pontos || 0) + totalGerado,
+      ultimaColetaVitrine: Date.now()
+    });
+  });
+
+  ultimoResultadoColeta = {
+    totalGerado,
+    ciclos: ciclosEfetivos,
+    detalhes
+  };
+
+  mostrarToast(`+${totalGerado} Ryous coletados!`);
+  await carregarDadosJogo();
+}
+
+function abrirModalRevelacao(cartasCriadas) {
+  const modal = document.getElementById("modal");
+  if (!modal) return;
+
+  modal.innerHTML = `
+    <div style="max-width:780px;width:100%;text-align:center">
+      <h2 style="margin-bottom:18px;color:var(--sun)">Cartas Obtidas!</h2>
+      <div class="row" style="justify-content:center;gap:14px;margin-bottom:22px" id="reveal-cards">
+        ${cartasCriadas
+          .map(
+            (c) => `
+          <div class="fc" onclick="this.classList.toggle('on')">
+            <div class="fci">
+              <div class="back">★</div>
+              ${criarCardHtml(c)}
+            </div>
+          </div>
+        `
+          )
+          .join("")}
+      </div>
+      <div class="row" style="justify-content:center">
+        <button class="btn y" id="btn-virar-todas">Virar Todas</button>
+        <button class="btn w" id="btn-fechar-modal">Fechar</button>
+      </div>
+    </div>
+  `;
+
+  modal.classList.add("on", "flash");
+  setTimeout(() => modal.classList.remove("flash"), 700);
+
+  document.getElementById("btn-virar-todas")?.addEventListener("click", () => {
+    modal.querySelectorAll(".fc").forEach((el) => el.classList.add("on"));
+  });
+
+  document.getElementById("btn-fechar-modal")?.addEventListener("click", () => {
+    modal.classList.remove("on");
+    modal.innerHTML = "";
+  });
+}
+
+async function abrirPacoteFirestore(tipoPacote, quantidade, custo) {
+  if (!usuarioAtual || !perfilAtual) return;
+
+  const semLimite = ehContaSemLimite();
+  const saldoAntes = perfilAtual.pontos || 0;
+
+  if (custo > 0 && saldoAntes < custo) {
+    if (!semLimite) {
+      mostrarToast("Ryous insuficientes para este pacote.");
+      return;
+    }
+    perfilAtual.pontos = Math.max(600, custo + 300);
+  }
+
+  if (!Array.isArray(CATALOGO) || CATALOGO.length === 0) {
+    await carregarCatalogoAmplo();
+  }
+
+  const baseSorteados = sortearCartasPacote(tipoPacote, quantidade, minhasCartas);
+
+  const printsLocais = new Map();
+  const cartasCriadas = baseSorteados.map(({ base, borda, classe }, idx) => {
+    const atualCache = printsLocais.has(base.id)
+      ? printsLocais.get(base.id)
+      : (ultimoPrintCache.get(base.id) ?? 0);
+    const proximoPrint = atualCache + 1;
+    printsLocais.set(base.id, proximoPrint);
+    ultimoPrintCache.set(base.id, proximoPrint);
+
+    const novaCartaRef = doc(collection(db, "cards"));
+    return {
+      id: novaCartaRef.id || `temp-${Date.now()}-${idx}`,
+      _docRef: novaCartaRef,
+      characterId: base.id,
+      anime: base.anime,
+      personagem: base.personagem,
+      raridade: base.raridade,
+      classe,
+      imagem: base.imagem,
+      hue: base.hue || 42,
+      print: proximoPrint,
+      borda,
+      ownerId: usuarioAtual.uid,
+      inTrade: false
+    };
+  });
+
+  // Exibe o modal imediatamente sem esperar a ida e volta do Firestore
+  minhasCartas = [...minhasCartas, ...cartasCriadas];
+  if (custo > 0) {
+    perfilAtual.pontos = Math.max(0, (perfilAtual.pontos || 0) - custo);
+  }
+  if (tipoPacote === "gratis" && !semLimite) {
+    perfilAtual.ultimoResgateGratis = Date.now();
+  }
+
+  render();
+  abrirModalRevelacao(cartasCriadas);
+
+  // Persiste no Firestore em segundo plano
+  try {
+    await runTransaction(db, async (tx) => {
+      const userRef = doc(db, "users", usuarioAtual.uid);
+      const userSnap = await tx.get(userRef);
+      const dadosUser = userSnap.data() || {};
+      const saldoServidor =
+        semLimite && custo > 0 && (dadosUser.pontos || 0) < custo
+          ? Math.max(600, custo + 300)
+          : (dadosUser.pontos || 0);
+
+      if (custo > 0 && saldoServidor < custo) {
+        throw new Error("Saldo de Ryous insuficiente no servidor.");
+      }
+
+      const idsUnicos = [...new Set(cartasCriadas.map((c) => c.characterId))];
+      const snapsPrints = await Promise.all(
+        idsUnicos.map((id) => tx.get(doc(db, "characterPrints", id)))
+      );
+
+      const contadorServidor = new Map();
+      idsUnicos.forEach((id, i) => {
+        const atual = snapsPrints[i]?.exists() ? snapsPrints[i].data().ultimoPrint || 0 : 0;
+        contadorServidor.set(id, atual);
+      });
+
+      for (const carta of cartasCriadas) {
+        const prox = contadorServidor.get(carta.characterId) + 1;
+        contadorServidor.set(carta.characterId, prox);
+        ultimoPrintCache.set(carta.characterId, prox);
+        carta.print = prox;
+
+        const { _docRef, ...payload } = carta;
+        tx.set(_docRef, {
+          ...payload,
+          print: prox,
+          createdAt: serverTimestamp()
+        });
+      }
+
+      for (const [charId, ultimoPrint] of contadorServidor.entries()) {
+        tx.set(doc(db, "characterPrints", charId), { ultimoPrint }, { merge: true });
+      }
+
+      const updates = {};
+      if (custo > 0) {
+        updates.pontos = saldoServidor - custo;
+      }
+      if (tipoPacote === "gratis" && !semLimite) {
+        updates.ultimoResgateGratis = Date.now();
+      }
+      if (Object.keys(updates).length > 0) {
+        tx.update(userRef, updates);
+      }
+    });
+
+    cartasCriadas.forEach((c) => {
+      const badge = document.querySelector(`#modal .card[data-card-id="${c.id}"] .card-print-badge`);
+      if (badge) badge.textContent = formatarPrint(c.print);
+    });
+  } catch (err) {
+    console.error("Erro ao sincronizar pacote no Firestore:", err);
+    mostrarToast(err?.message || "Erro ao salvar pacote no servidor.");
+    await carregarDadosJogo();
+  }
+}
+
+async function buscarJogadorPorId(codigoInformado = null) {
+  const input = document.getElementById("input-id-alvo");
+  const statusEl = document.getElementById("status-busca-jogador");
+  if (!input || !statusEl) return;
+
+  const codigo = (codigoInformado ?? input.value).trim().toUpperCase();
+  input.value = codigo;
+  solicitadasIds.clear();
+  contrapropostaOrigemId = null;
+
+  if (!codigo) {
+    statusEl.textContent = "Digite o ID de 6 caracteres do outro jogador.";
+    jogadorAlvo = null;
+    cartasAlvo = [];
+    render();
+    return;
+  }
+
+  if (perfilAtual && codigo === perfilAtual.playerId) {
+    statusEl.textContent = "Você não pode trocar cartas com o seu próprio ID.";
+    jogadorAlvo = null;
+    cartasAlvo = [];
+    render();
+    return;
+  }
+
+  statusEl.textContent = "Buscando jogador...";
+  const qUser = query(collection(db, "users"), where("playerId", "==", codigo));
+  const snapUser = await getDocs(qUser);
+
+  if (snapUser.empty) {
+    statusEl.textContent = `Nenhum jogador encontrado com o ID "${codigo}".`;
+    jogadorAlvo = null;
+    cartasAlvo = [];
+    render();
+    return;
+  }
+
+  jogadorAlvo = snapUser.docs[0].data();
+  const qAlvo = query(collection(db, "cards"), where("ownerId", "==", jogadorAlvo.uid));
+  const snapAlvo = await getDocs(qAlvo);
+  cartasAlvo = snapAlvo.docs.map((d) => {
+    const data = d.data();
+    return {
+      id: d.id,
+      ...data,
+      classe: normalizarClasse(data.classe, data.characterId)
+    };
+  });
+
+  statusEl.textContent = `Jogador: ${jogadorAlvo.nome} (ID: ${jogadorAlvo.playerId}) • ${cartasAlvo.length} carta(s)`;
+  render();
+}
+
+async function enviarPropostaTroca() {
+  if (!jogadorAlvo || !usuarioAtual || !perfilAtual) {
+    mostrarToast("Busque um jogador pelo ID antes de enviar.");
+    return;
+  }
+  if (ofertadasIds.size === 0 || solicitadasIds.size === 0) {
+    mostrarToast("Selecione ao menos 1 carta sua e 1 do outro jogador.");
+    return;
+  }
+
+  const minhasSelecionadas = minhasCartas.filter((c) => ofertadasIds.has(c.id));
+  const alvoSelecionadas = cartasAlvo.filter((c) => solicitadasIds.has(c.id));
+
+  if (contrapropostaOrigemId) {
+    await updateDoc(doc(db, "trades", contrapropostaOrigemId), { status: "countered" });
+  }
+
+  const novaTrocaRef = doc(collection(db, "trades"));
+  await setDoc(novaTrocaRef, {
+    id: novaTrocaRef.id,
+    fromUserId: usuarioAtual.uid,
+    fromPlayerId: perfilAtual.playerId,
+    fromUserName: perfilAtual.nome,
+    toUserId: jogadorAlvo.uid,
+    toPlayerId: jogadorAlvo.playerId,
+    toUserName: jogadorAlvo.nome,
+    offeredCardIds: minhasSelecionadas.map((c) => c.id),
+    offeredSummary: minhasSelecionadas.map((c) => `${c.personagem} #${c.print}`),
+    requestedCardIds: alvoSelecionadas.map((c) => c.id),
+    requestedSummary: alvoSelecionadas.map((c) => `${c.personagem} #${c.print}`),
+    isCounterOffer: Boolean(contrapropostaOrigemId),
+    status: "pending",
+    createdAt: serverTimestamp()
+  });
+
+  ofertadasIds.clear();
+  solicitadasIds.clear();
+  contrapropostaOrigemId = null;
+  mostrarToast("Proposta de troca enviada!");
+  await carregarDadosJogo();
+}
+
+function renderBlocoTime(slots) {
+  const grupos = [
+    { classe: "tanque", titulo: "🛡️ Tanque (2 slots)" },
+    { classe: "atacante", titulo: "⚔️ Atacante (2 slots)" },
+    { classe: "suporte", titulo: "⭐ Suporte (2 slots)" }
+  ];
+
+  return `
+    <div class="team-grid">
+      ${grupos
+        .map((grp) => {
+          const defs = SLOTS_TIME_DEF.filter((d) => d.classe === grp.classe);
+          const bonusDupla = calcularBonusDuplaSlot(slots, grp.classe);
+          return `
+            <div class="team-group">
+              <h3>${grp.titulo}</h3>
+              <div class="team-slots">
+                ${defs
+                  .map((def) => {
+                    const cardId = slots[def.key];
+                    const carta = cardId ? minhasCartas.find((c) => c.id === cardId) : null;
+                    const ativo = slotAtivoSelecao === def.key;
+
+                    if (!carta) {
+                      return `
+                        <div class="slot-box">
+                          <button type="button" class="slot-empty" data-escolher-slot="${def.key}" style="${ativo ? "outline:3px solid var(--pink)" : ""}">
+                            ${ativo ? "Selecione abaixo" : `+ ${def.titulo}`}
+                          </button>
+                          <div class="slot-meta">Vazio • Ideal: ${CLASSES_INFO[def.classe].label}</div>
+                        </div>
+                      `;
+                    }
+
+                    const est = estimarPotencialCartaNoSlot(carta, def.classe, bonusDupla);
+                    return `
+                      <div class="slot-box">
+                        <div class="mini">${criarCardHtml(carta)}</div>
+                        <div class="slot-meta ${est.noSlotIdeal ? "ok" : "warn"}">
+                          ${est.noSlotIdeal ? "✓ Encaixe Ideal" : "⚠ Fora do Slot"} • Máx. ${est.chanceMaximaPercent}%
+                        </div>
+                        <div class="slot-meta">${est.minEstimado}–${est.maxEstimado} Ryous/h</div>
+                        <div class="row" style="gap:6px">
+                          <button type="button" class="btn w" style="padding:3px 8px;font-size:11px" data-escolher-slot="${def.key}">Trocar</button>
+                          <button type="button" class="btn" style="padding:3px 8px;font-size:11px" data-remover-slot="${def.key}">Remover</button>
+                        </div>
+                      </div>
+                    `;
+                  })
+                  .join("")}
+              </div>
+            </div>
+          `;
+        })
+        .join("")}
+    </div>
+  `;
+}
+
+function renderSeletorCartaParaSlot(slots) {
+  if (!slotAtivoSelecao) return "";
+  const defAlvo = SLOTS_TIME_DEF.find((d) => d.key === slotAtivoSelecao);
+  if (!defAlvo) return "";
+
+  const idsEmUso = new Set(Object.values(slots).filter(Boolean));
+  let disponiveis = minhasCartas.filter((c) => !idsEmUso.has(c.id) || slots[defAlvo.key] === c.id);
+
+  if (filtroClasseSlot !== "todas") {
+    disponiveis = disponiveis.filter((c) => normalizarClasse(c.classe, c.characterId) === filtroClasseSlot);
+  }
+
+  if (ordenacaoEstrelasSlot === "menor-maior") {
+    disponiveis = [...disponiveis].sort((a, b) => (Number(a.borda) || 1) - (Number(b.borda) || 1));
+  } else if (ordenacaoEstrelasSlot === "maior-menor") {
+    disponiveis = [...disponiveis].sort((a, b) => (Number(b.borda) || 1) - (Number(a.borda) || 1));
+  }
+
+  const bonusDupla = calcularBonusDuplaSlot(slots, defAlvo.classe);
+
+  return `
+    <div class="panel s" style="margin-top:16px">
+      <div class="row" style="margin-bottom:10px">
+        <h3 style="font-size:16px">Escalar em ${defAlvo.titulo} (${CLASSES_INFO[defAlvo.classe].icone} ${CLASSES_INFO[defAlvo.classe].label})</h3>
+        <span class="sp"></span>
+        <button type="button" class="btn w" id="btn-cancelar-slot">Cancelar</button>
+      </div>
+
+      <div class="row" style="margin-bottom:14px">
+        <label style="font-size:13px;font-weight:800">
+          Classe:
+          <select id="filtro-classe-slot" class="txt">
+            <option value="todas" ${filtroClasseSlot === "todas" ? "selected" : ""}>Todas</option>
+            <option value="tanque" ${filtroClasseSlot === "tanque" ? "selected" : ""}>🛡️ Tanque</option>
+            <option value="atacante" ${filtroClasseSlot === "atacante" ? "selected" : ""}>⚔️ Atacante</option>
+            <option value="suporte" ${filtroClasseSlot === "suporte" ? "selected" : ""}>⭐ Suporte</option>
+          </select>
+        </label>
+
+        <label style="font-size:13px;font-weight:800">
+          Estrelas:
+          <select id="ordenacao-estrelas-slot" class="txt">
+            <option value="padrao" ${ordenacaoEstrelasSlot === "padrao" ? "selected" : ""}>Padrão</option>
+            <option value="menor-maior" ${ordenacaoEstrelasSlot === "menor-maior" ? "selected" : ""}>★ Menor → ★★★ Maior</option>
+            <option value="maior-menor" ${ordenacaoEstrelasSlot === "maior-menor" ? "selected" : ""}>★★★ Maior → ★ Menor</option>
+          </select>
+        </label>
+      </div>
+
+      ${
+        disponiveis.length === 0
+          ? `<p class="sub">Nenhuma carta encontrada com esse filtro no seu inventário.</p>`
+          : `
+            <div class="cards">
+              ${disponiveis
+                .map((c) => {
+                  const est = estimarPotencialCartaNoSlot(c, defAlvo.classe, bonusDupla);
+                  const classeCarta = normalizarClasse(c.classe, c.characterId);
+                  return `
+                    <div class="slot-box">
+                      <div class="mini">${criarCardHtml(c)}</div>
+                      <div class="slot-meta">${CLASSES_INFO[classeCarta].icone} ${CLASSES_INFO[classeCarta].label}</div>
+                      <div class="slot-meta ${est.noSlotIdeal ? "ok" : "warn"}">
+                        ${est.noSlotIdeal ? "✓ Ideal" : "⚠ Fora"} (${est.chanceMaximaPercent}% máx.)
+                      </div>
+                      <button type="button" class="btn y" style="padding:5px 10px;font-size:12px" data-confirmar-carta="${c.id}">Escalar</button>
+                    </div>
+                  `;
+                })
+                .join("")}
+            </div>
+          `
+      }
+    </div>
+  `;
+}
+
+function obterRotaAtual() {
+  const hash = (window.location.hash || "#inicio").replace(/^#/, "");
+  return ["inicio", "pacotes", "colecao", "trocas"].includes(hash) ? hash : "inicio";
+}
+
+function renderNav(rota) {
+  const nav = document.getElementById("nav");
+  if (!nav) return;
+
+  const itens = [
+    { id: "inicio", label: "Início" },
+    { id: "pacotes", label: "Pacotes" },
+    { id: "colecao", label: "Coleção", badge: minhasCartas.length },
+    { id: "trocas", label: "Trocas" }
+  ];
+
+  nav.innerHTML = itens
+    .map(
+      (item) => `
+      <a href="#${item.id}" class="${rota === item.id ? "on" : ""}">
+        ${item.label}${typeof item.badge === "number" ? `<b>${item.badge}</b>` : ""}
+      </a>
+    `
+    )
+    .join("");
+}
+
+function renderInicio(app) {
+  const slots = obterTimeSlots(perfilAtual);
+  const ocupados = obterIdsNoTime(perfilAtual).length;
+  const { ciclos, restanteMs } = calcularCiclosCompletosHora();
+  const faixaHora = estimarFaixaTimePorHora();
+  const semLimite = ehContaSemLimite();
+  const podeColetar = semLimite || ciclos > 0;
+  const destaque = minhasCartas[0];
+
+  app.innerHTML = `
+    <div class="grid">
+      <div class="panel hero">
+        <div>
+          <span class="tag">ID: ${perfilAtual?.playerId || "---"}</span>
+          <h2 style="margin-top:10px">${saudacaoPorHora()}, ${perfilAtual?.nome || "Jogador"}!</h2>
+          <p class="sub">Monte seu time de 6 cartas, encaixe Tanques, Atacantes e Suportes nos slots certos e colete Ryous a cada 1 hora.</p>
+          <div class="row">
+            <a class="btn" href="#pacotes" style="text-decoration:none">Abrir Pacotes</a>
+            <a class="btn y" href="#trocas" style="text-decoration:none">Trocar Cartas</a>
+          </div>
+        </div>
+        <div class="fx">
+          <div class="sfx">BAFO!</div>
+          <div class="tilt">
+            ${destaque ? criarCardHtml(destaque) : `<div class="slot-empty" style="width:185px;color:var(--ink);background:var(--paper)">Sem cartas ainda</div>`}
+          </div>
+        </div>
+      </div>
+
+      <div class="panel c">
+        <div class="row">
+          <div>
+            <h2>Seu Time (${ocupados}/6)</h2>
+            <p class="sub" style="margin-bottom:4px">
+              Estimativa por hora: <b>${faixaHora.minTotal}–${faixaHora.maxTotal} Ryous/h</b> •
+              ${podeColetar ? `<b>${semLimite ? Math.max(1, ciclos) : ciclos} ciclo(s) pronto(s)</b>` : `Próximo ciclo em <b>${formatarDuracao(restanteMs)}</b>`}
+            </p>
+          </div>
+          <span class="sp"></span>
+          <button type="button" class="btn y" id="btn-coletar-time" ${podeColetar ? "" : "disabled"}>
+            Coletar Ryous ${semLimite ? "(Ilimitado)" : ciclos > 0 ? `(${ciclos}h)` : ""}
+          </button>
+        </div>
+
+        ${renderBlocoTime(slots)}
+        ${renderSeletorCartaParaSlot(slots)}
+
+        ${
+          ultimoResultadoColeta
+            ? `
+              <div class="roll-log">
+                <b>Última coleta: +${ultimoResultadoColeta.totalGerado} Ryous</b> (${ultimoResultadoColeta.ciclos} ciclo(s))
+                <div style="margin-top:4px">${ultimoResultadoColeta.detalhes.join(" • ")}</div>
+              </div>
+            `
+            : ""
+        }
+      </div>
+    </div>
+  `;
+
+  document.getElementById("btn-coletar-time")?.addEventListener("click", coletarRyousTime);
+  document.getElementById("btn-cancelar-slot")?.addEventListener("click", () => {
+    slotAtivoSelecao = null;
+    render();
+  });
+
+  document.getElementById("filtro-classe-slot")?.addEventListener("change", (e) => {
+    filtroClasseSlot = e.target.value;
+    render();
+  });
+
+  document.getElementById("ordenacao-estrelas-slot")?.addEventListener("change", (e) => {
+    ordenacaoEstrelasSlot = e.target.value;
+    render();
+  });
+
+  app.querySelectorAll("[data-escolher-slot]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      slotAtivoSelecao = btn.getAttribute("data-escolher-slot");
+      render();
+    });
+  });
+
+  app.querySelectorAll("[data-remover-slot]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      atribuirCartaAoSlot(btn.getAttribute("data-remover-slot"), null);
+    });
+  });
+
+  app.querySelectorAll("[data-confirmar-carta]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      if (slotAtivoSelecao) {
+        atribuirCartaAoSlot(slotAtivoSelecao, btn.getAttribute("data-confirmar-carta"));
+      }
+    });
+  });
+}
+
+function renderPacotes(app) {
+  const semLimite = ehContaSemLimite();
+  const ultimoGratis = perfilAtual?.ultimoResgateGratis || 0;
+  const decorridoGratis = Date.now() - ultimoGratis;
+  const gratisPronto = semLimite || decorridoGratis >= TRINTA_MINUTOS_MS;
+  const restanteGratis = Math.max(0, TRINTA_MINUTOS_MS - decorridoGratis);
+  const saldo = perfilAtual?.pontos || 0;
+
+  app.innerHTML = `
+    <h1>Pacotes</h1>
+    <p class="sub">Cada pacote entrega 3 cartas com classe (🛡️, ⚔️, ⭐), impressão única e borda de 1 a 3 estrelas.</p>
+    <div class="grid g2">
+      <div class="panel">
+        <div class="pack">
+          <div class="pk" style="--a:#19d3e6;--b:#2563eb">★</div>
+          <h3>Pacote Grátis</h3>
+          <p class="sub">3 cartas • 1★ (82%) • 2★ (15%) • 3★ (3%)<br>${gratisPronto ? "Disponível agora!" : `Próximo em ${formatarDuracao(restanteGratis)}`}</p>
+          <button type="button" class="btn y" id="btn-pacote-gratis" ${gratisPronto ? "" : "disabled"}>
+            ${gratisPronto ? "Resgatar Grátis" : formatarDuracao(restanteGratis)}
+          </button>
+        </div>
+      </div>
+
+      <div class="panel c">
+        <div class="pack">
+          <div class="pk" style="--a:#ff4f8b;--b:#8b5cf6">✦</div>
+          <h3>Pacote Clássico</h3>
+          <p class="sub">3 cartas • 1★ (70%) • 2★ (23%) • 3★ (7%)<br>Custo: <b>${PRECO_PACOTE_CLASSICO} Ryous</b></p>
+          <button type="button" class="btn" id="btn-pacote-classico" ${semLimite || saldo >= PRECO_PACOTE_CLASSICO ? "" : "disabled"}>
+            Comprar (${PRECO_PACOTE_CLASSICO} Ryous)
+          </button>
+        </div>
+      </div>
+
+      <div class="panel s">
+        <div class="pack">
+          <div class="pk" style="--a:#ffd23f;--b:#f97316">♛</div>
+          <h3>Pacote Premium</h3>
+          <p class="sub">3 cartas • 1★ (45%) • 2★ (38%) • 3★ (17%)<br>Custo: <b>${PRECO_PACOTE_PREMIUM} Ryous</b></p>
+          <button type="button" class="btn y" id="btn-pacote-premium" ${semLimite || saldo >= PRECO_PACOTE_PREMIUM ? "" : "disabled"}>
+            Comprar (${PRECO_PACOTE_PREMIUM} Ryous)
+          </button>
+        </div>
+      </div>
+    </div>
+  `;
+
+  document.getElementById("btn-pacote-gratis")?.addEventListener("click", () => {
+    abrirPacoteFirestore("gratis", 3, 0);
+  });
+  document.getElementById("btn-pacote-classico")?.addEventListener("click", () => {
+    abrirPacoteFirestore("classico", 3, PRECO_PACOTE_CLASSICO);
+  });
+  document.getElementById("btn-pacote-premium")?.addEventListener("click", () => {
+    abrirPacoteFirestore("premium", 3, PRECO_PACOTE_PREMIUM);
+  });
+}
+
+function renderColecao(app) {
+  const totalCatalogo = CATALOGO.length;
+  const desbloqueados = new Set(minhasCartas.map((c) => c.characterId)).size;
+  const pct = totalCatalogo > 0 ? Math.min(100, Math.round((desbloqueados / totalCatalogo) * 100)) : 0;
+  const idsNoTime = new Set(obterIdsNoTime(perfilAtual));
+
+  app.innerHTML = `
+    <h1>Minha Coleção</h1>
+    <p class="sub">Personagens descobertos: <b>${desbloqueados}/${totalCatalogo}</b> (${pct}%) • Total de cartas: <b>${minhasCartas.length}</b></p>
+    <div class="bar" style="margin-bottom:24px"><i style="width:${pct}%"></i></div>
+
+    <div class="panel" style="margin-bottom:24px">
+      <h2 style="font-size:20px;margin-bottom:14px">Suas Cartas (${minhasCartas.length})</h2>
+      ${
+        minhasCartas.length === 0
+          ? `<div class="empty"><p class="sub">Você ainda não possui cartas. Vá até <b>Pacotes</b> para abrir o seu primeiro!</p></div>`
+          : `
+            <div class="cards">
+              ${minhasCartas
+                .map(
+                  (c) => `
+                  <div style="position:relative">
+                    ${criarCardHtml(c)}
+                    ${idsNoTime.has(c.id) ? `<span class="qd">NO TIME</span>` : ""}
+                  </div>
+                `
+                )
+                .join("")}
+            </div>
+          `
+      }
+    </div>
+
+    <div class="panel c">
+      <h2 style="font-size:20px;margin-bottom:14px">Álbum do Catálogo</h2>
+      <div class="cards">
+        ${CATALOGO.map((item) => {
+          const possui = minhasCartas.some((c) => c.characterId === item.id);
+          const exemplo = {
+            id: `album-${item.id}`,
+            characterId: item.id,
+            anime: item.anime,
+            personagem: item.personagem,
+            raridade: item.raridade,
+            classe: item.classe || "atacante",
+            imagem: item.imagem,
+            hue: item.hue || 210,
+            print: 1,
+            borda: 1
+          };
+          return criarCardHtml(exemplo, possui ? "" : "lock");
+        }).join("")}
+      </div>
+    </div>
+  `;
+}
+
+function renderTrocas(app) {
+  app.innerHTML = `
+    <h1>Trocas por ID</h1>
+    <p class="sub">Busque um jogador pelo ID de 6 caracteres e monte uma proposta de troca direta.</p>
+    <div class="tabs">
+      <button type="button" class="${abaTrocas === "recebidas" ? "on" : ""}" id="tab-recebidas">Nova Proposta</button>
+    </div>
+    <div class="panel">
+      <div class="row" style="margin-bottom:12px">
+        <input id="input-id-alvo" class="txt" type="text" maxlength="6" placeholder="Ex: A7K9M2" style="max-width:220px" value="${jogadorAlvo?.playerId || ""}">
+        <button type="button" class="btn y" id="btn-buscar-id">Buscar Jogador</button>
+      </div>
+      <p id="status-busca-jogador" class="sub" style="margin-bottom:12px">
+        ${jogadorAlvo ? `Jogador: ${jogadorAlvo.nome} (ID: ${jogadorAlvo.playerId}) • ${cartasAlvo.length} carta(s)` : "Digite o ID de 6 caracteres do outro jogador."}
+      </p>
+
+      <div class="swap">
+        <div class="side">
+          <h3>Suas Cartas (${ofertadasIds.size} selecionada(s))</h3>
+          <div class="cards">
+            ${minhasCartas
+              .map((c) => criarCardHtml(c, ofertadasIds.has(c.id) ? "sel" : ""))
+              .join("")}
+          </div>
+        </div>
+        <div class="vs">⇄</div>
+        <div class="side">
+          <h3>Cartas de ${jogadorAlvo?.nome || "Alvo"} (${solicitadasIds.size} selecionada(s))</h3>
+          <div class="cards">
+            ${cartasAlvo
+              .map((c) => criarCardHtml(c, solicitadasIds.has(c.id) ? "sel" : ""))
+              .join("")}
+          </div>
+        </div>
+      </div>
+
+      <button type="button" class="btn" id="btn-enviar-troca">Enviar Proposta de Troca</button>
+    </div>
+  `;
+
+  document.getElementById("btn-buscar-id")?.addEventListener("click", () => buscarJogadorPorId());
+  document.getElementById("btn-enviar-troca")?.addEventListener("click", enviarPropostaTroca);
+
+  app.querySelectorAll(".side:first-of-type .card").forEach((el) => {
+    el.addEventListener("click", () => {
+      const id = el.getAttribute("data-card-id");
+      if (!id) return;
+      if (ofertadasIds.has(id)) ofertadasIds.delete(id);
+      else ofertadasIds.add(id);
+      render();
+    });
+  });
+
+  app.querySelectorAll(".side:last-of-type .card").forEach((el) => {
+    el.addEventListener("click", () => {
+      const id = el.getAttribute("data-card-id");
+      if (!id) return;
+      if (solicitadasIds.has(id)) solicitadasIds.delete(id);
+      else solicitadasIds.add(id);
+      render();
+    });
+  });
+}
+
+function render() {
+  const topo = document.getElementById("topo-jogo");
+  const telaAuth = document.getElementById("tela-auth");
+  const app = document.getElementById("app");
+  const coinsEl = document.getElementById("coins");
+  const idBtn = document.getElementById("btn-meu-id");
+
+  if (!usuarioAtual || !perfilAtual) {
+    topo?.classList.add("oculto");
+    app?.classList.add("oculto");
+    telaAuth?.classList.remove("oculto");
+    return;
+  }
+
+  telaAuth?.classList.add("oculto");
+  topo?.classList.remove("oculto");
+  app?.classList.remove("oculto");
+
+  if (coinsEl) coinsEl.textContent = String(perfilAtual.pontos ?? 0);
+  if (idBtn) idBtn.textContent = `ID: ${perfilAtual.playerId || "---"}`;
+
+  const rota = obterRotaAtual();
+  renderNav(rota);
+
+  if (!app) return;
+  if (rota === "pacotes") renderPacotes(app);
+  else if (rota === "colecao") renderColecao(app);
+  else if (rota === "trocas") renderTrocas(app);
+  else renderInicio(app);
+}
+
+function alternarTelaAuth(tela) {
+  const viewLogin = document.getElementById("auth-view-login");
+  const viewCadastro = document.getElementById("auth-view-cadastro");
+  const erroEl = document.getElementById("auth-erro");
+  if (erroEl) erroEl.textContent = "";
+
+  if (tela === "cadastro") {
+    viewLogin?.classList.add("oculto");
+    viewCadastro?.classList.remove("oculto");
+  } else {
+    viewCadastro?.classList.add("oculto");
+    viewLogin?.classList.remove("oculto");
+  }
+}
+
+async function resolverEmailParaLogin(identificador) {
+  const limpo = identificador.trim();
+  if (limpo.includes("@")) {
+    return limpo;
+  }
+
+  const alvoLower = limpo.toLowerCase();
+  const qLower = query(collection(db, "users"), where("nomeLower", "==", alvoLower));
+  const snapLower = await getDocs(qLower);
+  if (!snapLower.empty) {
+    const emailEncontrado = snapLower.docs[0].data()?.email;
+    if (emailEncontrado) return emailEncontrado;
+  }
+
+  const qExato = query(collection(db, "users"), where("nome", "==", limpo));
+  const snapExato = await getDocs(qExato);
+  if (!snapExato.empty) {
+    const emailEncontrado = snapExato.docs[0].data()?.email;
+    if (emailEncontrado) return emailEncontrado;
+  }
+
+  return null;
+}
+
+document.getElementById("btn-ir-cadastro")?.addEventListener("click", () => {
+  alternarTelaAuth("cadastro");
+});
+
+document.getElementById("btn-ir-login")?.addEventListener("click", () => {
+  alternarTelaAuth("login");
+});
+
+document.getElementById("btn-login")?.addEventListener("click", async (e) => {
+  e.preventDefault();
+  const identificador = (document.getElementById("login-identificador")?.value || "").trim();
+  const senha = document.getElementById("login-senha")?.value || "";
+  const erroEl = document.getElementById("auth-erro");
+  const btn = e.currentTarget;
+
+  if (erroEl) erroEl.textContent = "";
+
+  if (!identificador || !senha) {
+    if (erroEl) erroEl.textContent = "Informe seu nome de jogador ou e-mail e a sua senha.";
+    return;
+  }
+
+  btn.disabled = true;
+  const textoOriginal = btn.textContent;
+  btn.textContent = "Entrando...";
+
+  try {
+    const emailParaLogin = await resolverEmailParaLogin(identificador);
+    if (!emailParaLogin) {
+      if (erroEl) {
+        erroEl.textContent = "Nome de jogador não encontrado. Tente entrar com o e-mail ou cadastre-se.";
+      }
+      return;
+    }
+    await signInWithEmailAndPassword(auth, emailParaLogin, senha);
+  } catch (err) {
+    console.error("Erro login:", err);
+    if (erroEl) {
+      erroEl.textContent =
+        err.code === "auth/invalid-credential" || err.code === "auth/wrong-password" || err.code === "auth/user-not-found"
+          ? "Login ou senha inválidos. Verifique seus dados ou cadastre uma nova conta."
+          : `Falha ao entrar (${err.code || err.message})`;
+    }
+  } finally {
+    btn.disabled = false;
+    btn.textContent = textoOriginal;
+  }
+});
+
+document.getElementById("btn-cadastrar")?.addEventListener("click", async (e) => {
+  e.preventDefault();
+  const nome = (document.getElementById("auth-nome")?.value || "").trim();
+  const email = (document.getElementById("auth-email")?.value || "").trim();
+  const senha = document.getElementById("auth-senha")?.value || "";
+  const erroEl = document.getElementById("auth-erro");
+  const btn = e.currentTarget;
+
+  if (erroEl) erroEl.textContent = "";
+
+  if (!nome) {
+    if (erroEl) erroEl.textContent = "Digite seu nome de jogador para cadastrar.";
+    return;
+  }
+
+  if (!email || senha.length < 6) {
+    if (erroEl) erroEl.textContent = "Informe um e-mail válido e senha com pelo menos 6 caracteres.";
+    return;
+  }
+
+  btn.disabled = true;
+  const textoOriginal = btn.textContent;
+  btn.textContent = "Cadastrando...";
+
+  try {
+    const cred = await createUserWithEmailAndPassword(auth, email, senha);
+    await garantirPerfilUsuario(cred.user, nome);
+  } catch (err) {
+    console.error("Erro cadastro:", err);
+    if (erroEl) {
+      erroEl.textContent =
+        err.code === "auth/email-already-in-use"
+          ? "Este e-mail já está cadastrado. Vá para a tela de Entrar e use seu login e senha."
+          : `Erro ao cadastrar (${err.code || err.message})`;
+    }
+  } finally {
+    btn.disabled = false;
+    btn.textContent = textoOriginal;
+  }
+});
+
+window.addEventListener("hashchange", () => {
+  if (usuarioAtual && perfilAtual) render();
+});
+
+setInterval(() => {
+  const rota = obterRotaAtual();
+  if (usuarioAtual && perfilAtual && (rota === "inicio" || rota === "pacotes") && !slotAtivoSelecao) {
+    render();
+  }
+}, 1000);
+
+onAuthStateChanged(auth, async (user) => {
+  if (carregandoSessao) return;
+  carregandoSessao = true;
+  try {
+    usuarioAtual = user || null;
+    if (!usuarioAtual) {
+      perfilAtual = null;
+      minhasCartas = [];
+      jogadorAlvo = null;
+      cartasAlvo = [];
+      ofertadasIds.clear();
+      solicitadasIds.clear();
+      contrapropostaOrigemId = null;
+      slotAtivoSelecao = null;
+      render();
+      return;
+    }
+    await carregarDadosJogo();
+  } finally {
+    carregandoSessao = false;
+  }
+});

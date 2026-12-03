@@ -1,0 +1,356 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Otaku no Bafo — Cards</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Dela+Gothic+One&family=M+PLUS+Rounded+1c:wght@500;800&display=swap" rel="stylesheet">
+<style>
+:root{--ink:#14101f;--paper:#fff6e4;--night:#1b1240;--pink:#ff4f8b;--cyan:#19d3e6;--sun:#ffd23f;--vio:#8b5cf6;
+--c0:#8e8aa8;--c1:#19d3e6;--c2:#b06bff;--c3:#ffd23f}
+*{box-sizing:border-box;margin:0}
+body{background:var(--night);background-image:radial-gradient(#ffffff17 1.3px,transparent 1.6px);background-size:11px 11px;color:var(--paper);font:500 15px/1.5 "M PLUS Rounded 1c",system-ui,sans-serif;min-height:100vh}
+h1,h2,h3,.dg{font-family:"Dela Gothic One","M PLUS Rounded 1c",sans-serif;font-weight:400;line-height:1.1}
+button,input,select{font:inherit}
+button{color:inherit;cursor:pointer;border:0;background:none}
+:focus-visible{outline:3px solid var(--sun);outline-offset:3px}
+.oculto{display:none!important}
+header{position:sticky;top:0;z-index:20;background:var(--ink);border-bottom:4px solid var(--pink);display:flex;align-items:center;gap:14px;padding:10px 22px;flex-wrap:wrap}
+.logo{font-family:"Dela Gothic One";font-size:20px;background:var(--sun);color:var(--ink);padding:4px 12px;transform:rotate(-2deg);border:3px solid var(--paper);box-shadow:4px 4px 0 var(--pink)}
+nav{display:flex;gap:8px;flex:1;overflow-x:auto;padding:4px}
+nav a{color:var(--paper);text-decoration:none;font-weight:800;padding:7px 14px;border:3px solid var(--paper);border-radius:6px;white-space:nowrap;transform:skewX(-8deg)}
+nav a.on{background:var(--pink);border-color:var(--pink);box-shadow:3px 3px 0 var(--cyan)}
+nav b{background:var(--sun);color:var(--ink);border-radius:99px;padding:0 7px;font-size:12px;margin-left:6px}
+.id-badge{font-family:"Dela Gothic One";font-size:13px;background:var(--vio);color:#fff;border:3px solid var(--paper);border-radius:6px;padding:4px 10px}
+.coins{font-family:"Dela Gothic One";background:var(--paper);color:var(--ink);border:3px solid var(--ink);border-radius:99px;padding:4px 16px;box-shadow:3px 3px 0 var(--cyan)}
+main{max-width:1100px;margin:0 auto;padding:30px 20px 90px}
+h1{font-size:34px;margin-bottom:6px;text-shadow:3px 3px 0 var(--pink)}.sub{opacity:.8;margin-bottom:22px}
+.panel{background:var(--paper);color:var(--ink);border:4px solid var(--ink);border-radius:6px;padding:18px;box-shadow:7px 7px 0 var(--pink);position:relative}
+.panel.c{box-shadow:7px 7px 0 var(--cyan)}.panel.s{box-shadow:7px 7px 0 var(--sun)}
+.panel .sub{opacity:.75}
+.grid{display:grid;gap:22px}.g2{grid-template-columns:repeat(auto-fit,minmax(310px,1fr))}
+.row{display:flex;align-items:center;gap:12px;flex-wrap:wrap}.sp{flex:1}
+.btn{background:var(--pink);color:#fff;font-weight:800;padding:10px 18px;border:3px solid var(--ink);border-radius:6px;box-shadow:4px 4px 0 var(--ink);transition:transform .1s,box-shadow .1s}
+.btn:hover:not(:disabled){transform:translate(-2px,-2px);box-shadow:6px 6px 0 var(--ink)}
+.btn:active:not(:disabled){transform:translate(3px,3px);box-shadow:1px 1px 0 var(--ink)}
+.btn:disabled{background:#c9c2b3;color:#7b7566;cursor:not-allowed}
+.btn.y{background:var(--sun);color:var(--ink)}.btn.w{background:var(--paper);color:var(--ink)}
+.tag{background:var(--ink);color:var(--paper);border-radius:4px;padding:2px 9px;font-size:13px;font-weight:800}
+.bar{height:14px;background:#fff;border:3px solid var(--ink);border-radius:99px;overflow:hidden}
+.bar i{display:block;height:100%;background:repeating-linear-gradient(-45deg,var(--pink) 0 8px,#ff7aa8 8px 16px)}
+/* auth */
+.auth-wrap{max-width:420px;margin:50px auto}
+.field{display:flex;flex-direction:column;gap:6px;margin-bottom:12px}
+.field label{font-weight:800;font-size:13px}
+.field input,input.txt{width:100%;background:#fff;color:var(--ink);border:3px solid var(--ink);padding:10px 12px;border-radius:6px;font-weight:800}
+select.txt{width:auto;min-width:165px;background:#fff;color:var(--ink);border:3px solid var(--ink);padding:8px 10px;border-radius:6px;font-weight:800;cursor:pointer}
+.erro-msg{color:#b91c1c;font-weight:800;font-size:13px;min-height:18px;margin-top:8px}
+/* hero */
+.hero{display:grid;grid-template-columns:1.3fr 1fr;gap:20px;overflow:hidden;background:var(--paper) repeating-conic-gradient(from 0deg at 75% 50%,#0000 0 5deg,#14101f14 5deg 6deg);min-height:280px}
+.hero h2{font-size:32px;margin-bottom:10px}
+.hero .fx{display:grid;place-items:center}
+.sfx{position:absolute;top:8px;right:14px;font-family:"Dela Gothic One";font-size:44px;color:var(--pink);-webkit-text-stroke:2px var(--ink);transform:rotate(8deg)}
+@media(max-width:700px){.hero{grid-template-columns:1fr}}
+/* cartas - modelo amplo com impressao no canto superior direito e legenda embaixo */
+.card{
+  --h:200;
+  --w:165px;
+  width:var(--w);
+  aspect-ratio:5/7;
+  border-radius:11px;
+  padding:4px;
+  display:flex;
+  flex-direction:column;
+  position:relative;
+  flex:none;
+  color:#fff;
+  overflow:hidden;
+  background:linear-gradient(165deg,hsl(var(--h) 70% 52%),hsl(var(--h) 70% 18%));
+  border:3px solid var(--rc,#94a3b8);
+  box-shadow:2px 2px 0 var(--ink);
+  transition:transform .14s ease,box-shadow .14s ease;
+}
+.card:hover{transform:translateY(-3px)}
+.card.sel{outline:4px solid #22c55e;transform:translateY(-4px)}
+/* Modelo B: Metálico / Colecionador (1, 2 e 3 estrelas) */
+.card.r1{
+  --rc:#94a3b8;
+  border-color:#94a3b8;
+  box-shadow:2px 2px 0 var(--ink);
+}
+.card.r2{
+  --rc:#38bdf8;
+  border-color:#38bdf8;
+  box-shadow:0 0 12px rgba(56,189,248,.55),3px 3px 0 var(--ink);
+}
+.card.r3{
+  --rc:#fde047;
+  border-color:#fde047;
+  outline:2px solid #f59e0b;
+  box-shadow:0 0 22px rgba(250,204,21,.8),4px 4px 0 var(--ink);
+}
+/* Emblema de classe (Tanque / Atacante / Suporte) */
+.card .card-class-badge{
+  position:absolute;
+  top:9px;
+  left:9px;
+  z-index:4;
+  padding:2px 6px;
+  border-radius:6px;
+  background:rgba(20,16,31,.88);
+  border:2px solid var(--rc,#94a3b8);
+  color:#fff;
+  font-size:calc(var(--w)*.064);
+  font-weight:800;
+  line-height:1.1;
+  box-shadow:2px 2px 0 var(--ink);
+}
+.card .card-print-badge{
+  position:absolute;
+  top:9px;
+  right:9px;
+  z-index:4;
+  padding:2px 7px;
+  border-radius:6px;
+  background:rgba(20,16,31,.88);
+  border:2px solid var(--rc,#94a3b8);
+  color:#fff;
+  font-size:calc(var(--w)*.068);
+  font-weight:800;
+  line-height:1.1;
+  letter-spacing:.3px;
+  box-shadow:2px 2px 0 var(--ink);
+}
+.card .art{
+  position:relative;
+  flex:1;
+  width:100%;
+  height:100%;
+  border-radius:8px;
+  overflow:hidden;
+  background:#0e131d;
+  border:1px solid rgba(255,255,255,.16);
+}
+.card .art img,
+.card .card-art-img{
+  width:100%;
+  height:100%;
+  max-height:none;
+  object-fit:cover;
+  object-position:center top;
+  display:block;
+}
+.card .card-footer{
+  position:absolute;
+  left:4px;
+  right:4px;
+  bottom:4px;
+  z-index:3;
+  padding:20px 7px 7px;
+  border-bottom-left-radius:8px;
+  border-bottom-right-radius:8px;
+  background:linear-gradient(
+    to top,
+    rgba(20,16,31,.96) 0%,
+    rgba(20,16,31,.82) 58%,
+    rgba(20,16,31,0) 100%
+  );
+  text-align:center;
+}
+.card .nm{
+  font-size:calc(var(--w)*.082);
+  font-weight:800;
+  line-height:1.12;
+  color:#fff;
+  text-shadow:0 2px 4px rgba(0,0,0,.9);
+  white-space:nowrap;
+  overflow:hidden;
+  text-overflow:ellipsis;
+}
+.card .anime-sub{
+  margin-top:2px;
+  font-size:calc(var(--w)*.058);
+  font-weight:500;
+  line-height:1.15;
+  color:#e2e8f0;
+  opacity:.9;
+  white-space:nowrap;
+  overflow:hidden;
+  text-overflow:ellipsis;
+}
+.card .st{
+  margin-top:2px;
+  text-align:center;
+  color:var(--sun);
+  font-size:calc(var(--w)*.068);
+  line-height:1;
+  letter-spacing:1px;
+  text-shadow:1px 1px 0 var(--ink);
+}
+.card.r3::after,.card.r2::after{content:"";position:absolute;inset:0;pointer-events:none;background:linear-gradient(115deg,#0000 25%,#fff7 42%,#ff4f8b44 50%,#19d3e66a 58%,#0000 75%);background-size:260% 100%;animation:sh 3.2s linear infinite}
+.card.r2::after{opacity:.45}
+.card.lock{filter:grayscale(1);--rc:#555}.card.lock .art{filter:brightness(0);opacity:.35}
+.nova{position:absolute;top:22px;left:-24px;background:var(--pink);color:#fff;font-size:11px;font-weight:800;padding:1px 26px;transform:rotate(-40deg);z-index:2}
+.qd{position:absolute;bottom:4px;right:4px;background:var(--sun);color:var(--ink);border-radius:99px;font-size:12px;font-weight:800;padding:0 7px;border:2px solid var(--ink);z-index:2}
+.cards{display:flex;gap:14px;flex-wrap:wrap;align-items:flex-start}
+.mini .card{--w:118px;border-width:2px;padding:3px}
+.tilt{transform:rotate(-5deg)}.tilt .card{--w:185px}
+/* seu time (6 slots) */
+.team-grid{
+  display:grid;
+  grid-template-columns:repeat(auto-fit,minmax(280px,1fr));
+  gap:16px;
+  margin-top:12px;
+}
+.team-group{
+  background:rgba(255,255,255,.65);
+  border:3px solid var(--ink);
+  border-radius:8px;
+  padding:12px;
+}
+.team-group h3{
+  font-size:15px;
+  margin-bottom:10px;
+}
+.team-slots{
+  display:flex;
+  gap:12px;
+  flex-wrap:wrap;
+  justify-content:center;
+}
+.slot-box{
+  display:flex;
+  flex-direction:column;
+  align-items:center;
+  gap:6px;
+  min-width:126px;
+}
+.slot-empty{
+  width:118px;
+  aspect-ratio:5/7;
+  border:3px dashed var(--ink);
+  border-radius:10px;
+  display:grid;
+  place-items:center;
+  text-align:center;
+  padding:8px;
+  font-size:12px;
+  font-weight:800;
+  background:rgba(20,16,31,.08);
+}
+.slot-meta{
+  font-size:11px;
+  font-weight:800;
+  text-align:center;
+  line-height:1.2;
+}
+.slot-meta.ok{color:#047857}
+.slot-meta.warn{color:#b45309}
+.roll-log{
+  margin-top:12px;
+  padding:10px 12px;
+  background:rgba(20,16,31,.06);
+  border-left:4px solid var(--ink);
+  border-radius:4px;
+  font-size:13px;
+}
+/* pacotes */
+.pack{display:flex;flex-direction:column;align-items:center;gap:10px;text-align:center}
+.pk{--w:118px;width:var(--w);aspect-ratio:5/7;border:3px solid var(--ink);border-radius:8px;display:grid;place-items:center;color:#fff;font-family:"Dela Gothic One";font-size:52px;text-shadow:3px 3px 0 #0007;
+background:radial-gradient(#fff3 1.5px,transparent 2px) 0 0/8px 8px,linear-gradient(160deg,var(--a),var(--b));box-shadow:5px 5px 0 var(--ink);transition:transform .2s}
+.pack:hover .pk{transform:rotate(-4deg) scale(1.05)}
+/* modal / reveal */
+.modal{position:fixed;inset:0;background:#0b0620ee;z-index:50;display:none;place-items:center;padding:20px;overflow:auto}
+.modal.on{display:grid}.modal.flash{animation:fl .7s}
+@keyframes fl{0%,30%{background:#ffd23f}100%{background:#0b0620ee}}
+.fc{width:154px;aspect-ratio:5/7;perspective:800px;cursor:pointer}
+.fci{position:relative;width:100%;height:100%;transition:transform .6s;transform-style:preserve-3d}
+.fc.on .fci{transform:rotateY(180deg)}
+.fci>*{position:absolute;inset:0;backface-visibility:hidden;width:100%;height:100%}
+.fci>.card{transform:rotateY(180deg);--w:154px}
+.fci .back{border:3px solid var(--paper);border-radius:9px;display:grid;place-items:center;font-family:"Dela Gothic One";font-size:46px;color:var(--sun);background:radial-gradient(#fff2 1.5px,transparent 2px) 0 0/8px 8px,linear-gradient(160deg,var(--vio),var(--pink))}
+.don{position:fixed;top:12%;left:50%;font-family:"Dela Gothic One";font-size:90px;color:var(--sun);-webkit-text-stroke:4px var(--ink);pointer-events:none;z-index:70;animation:don .9s forwards}
+@keyframes don{0%{transform:translateX(-50%) scale(.2) rotate(-12deg);opacity:0}25%{opacity:1;transform:translateX(-50%) scale(1.2) rotate(6deg)}100%{transform:translateX(-50%) scale(1) rotate(6deg);opacity:0}}
+/* trocas */
+.tabs{display:flex;gap:10px;margin-bottom:22px;flex-wrap:wrap}
+.tabs button{padding:8px 20px;border:3px solid var(--paper);border-radius:6px;font-weight:800;transform:skewX(-8deg)}
+.tabs button.on{background:var(--cyan);border-color:var(--cyan);color:var(--ink);box-shadow:3px 3px 0 var(--pink)}
+.swap{display:flex;gap:12px;align-items:stretch;flex-wrap:wrap;margin:14px 0}
+.side{flex:1;min-width:260px;border:3px dashed var(--ink);border-radius:6px;padding:12px;max-height:420px;overflow-y:auto}
+.side h3{font-size:15px;margin-bottom:10px}
+.vs{align-self:center;font-family:"Dela Gothic One";font-size:26px;color:var(--pink);-webkit-text-stroke:1.5px var(--ink)}
+details{background:var(--paper);color:var(--ink);border:4px solid var(--ink);border-radius:6px;padding:14px 18px;box-shadow:6px 6px 0 var(--vio)}
+summary{cursor:pointer;list-style:none;display:flex;align-items:center;gap:14px}summary::-webkit-details-marker{display:none}
+details[open] summary{margin-bottom:16px}
+.vol{font-family:"Dela Gothic One";font-size:30px;color:var(--pink);-webkit-text-stroke:1px var(--ink)}
+.empty{padding:26px;text-align:center}
+.toast{position:fixed;bottom:22px;left:50%;transform:translateX(-50%);background:var(--sun);color:var(--ink);border:3px solid var(--ink);padding:10px 20px;border-radius:6px;font-weight:800;z-index:80;display:none;box-shadow:4px 4px 0 var(--ink)}
+</style>
+</head>
+<body>
+<header id="topo-jogo" class="oculto">
+  <div class="logo">OTAKU★BAFO</div>
+  <nav id="nav"></nav>
+  <button class="id-badge" id="btn-meu-id" onclick="copiarMeuId()" title="Clique para copiar seu ID">ID: ---</button>
+  <div class="coins">✦ <span id="coins">0</span></div>
+  <button class="btn w" style="padding:6px 12px;font-size:13px" onclick="sairConta()">Sair</button>
+</header>
+
+<section id="tela-auth" class="auth-wrap">
+  <div class="panel">
+    <h1 style="font-size:28px;color:var(--ink);text-shadow:none">Otaku no Bafo</h1>
+
+    <!-- TELA DE LOGIN -->
+    <div id="auth-view-login">
+      <p class="sub">Entre com seu nome de jogador ou e-mail e sua senha.</p>
+      <div class="field">
+        <label for="login-identificador">Nome do Jogador ou E-mail</label>
+        <input id="login-identificador" type="text" placeholder="Ex: Christian ou jogador@email.com" autocomplete="username">
+      </div>
+      <div class="field">
+        <label for="login-senha">Senha</label>
+        <input id="login-senha" type="password" placeholder="Sua senha" autocomplete="current-password">
+      </div>
+      <div class="row" style="margin-top:6px">
+        <button class="btn" style="flex:1" id="btn-login">Entrar</button>
+      </div>
+      <div class="row" style="margin-top:14px;justify-content:center">
+        <button type="button" class="btn w" style="width:100%" id="btn-ir-cadastro">Não tem conta? Cadastrar</button>
+      </div>
+    </div>
+
+    <!-- TELA DE CADASTRO -->
+    <div id="auth-view-cadastro" class="oculto">
+      <p class="sub">Crie sua conta de jogador para salvar sua coleção e trocar cartas por ID.</p>
+      <div class="field">
+        <label for="auth-nome">Nome do Jogador</label>
+        <input id="auth-nome" type="text" placeholder="Ex: Christian" autocomplete="nickname">
+      </div>
+      <div class="field">
+        <label for="auth-email">E-mail</label>
+        <input id="auth-email" type="email" placeholder="jogador@email.com" autocomplete="email">
+      </div>
+      <div class="field">
+        <label for="auth-senha">Senha</label>
+        <input id="auth-senha" type="password" placeholder="Mínimo 6 caracteres" autocomplete="new-password">
+      </div>
+      <div class="row" style="margin-top:6px">
+        <button class="btn y" style="flex:1" id="btn-cadastrar">Cadastrar</button>
+      </div>
+      <div class="row" style="margin-top:14px;justify-content:center">
+        <button type="button" class="btn w" style="width:100%" id="btn-ir-login">Já tem conta? Entrar</button>
+      </div>
+    </div>
+
+    <div id="auth-erro" class="erro-msg"></div>
+  </div>
+</section>
+
+<main id="app" class="oculto"></main>
+<div class="modal" id="modal"></div>
+<div class="toast" id="toast"></div>
+
+<script type="module" src="./js/app.js"></script>
+</body>
+</html>

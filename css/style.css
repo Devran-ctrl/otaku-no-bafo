@@ -1,0 +1,423 @@
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  font-family: system-ui, -apple-system, sans-serif;
+}
+
+body {
+  background: #0f1117;
+  color: #f1f5f9;
+  padding-bottom: 60px;
+}
+
+.oculto {
+  display: none !important;
+}
+
+.subtexto,
+.sub {
+  color: #94a3b8;
+  font-size: 14px;
+  margin-bottom: 12px;
+}
+
+.erro {
+  color: #f87171;
+  font-size: 13px;
+  margin-top: 10px;
+  min-height: 18px;
+}
+
+/* Tela de Autenticação */
+.auth-container {
+  min-height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+}
+
+.auth-box {
+  width: 100%;
+  max-width: 400px;
+  background: #161a24;
+  border: 1px solid #262c3d;
+  border-radius: 14px;
+  padding: 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.auth-box label {
+  font-size: 13px;
+  color: #cbd5e1;
+  margin-top: 4px;
+}
+
+.auth-box input,
+.troca-form select,
+.troca-form input,
+.txt {
+  width: 100%;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid #334155;
+  background: #0f1117;
+  color: #f8fafc;
+}
+
+.auth-acoes {
+  display: flex;
+  gap: 10px;
+  margin-top: 8px;
+}
+
+.auth-acoes .btn {
+  flex: 1;
+}
+
+/* Cabeçalho */
+.topo {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 20px 28px;
+  background: #161a24;
+  border-bottom: 1px solid #262c3d;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.topo-direita {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.saldo-box {
+  background: #1e2433;
+  padding: 10px 18px;
+  border-radius: 10px;
+  text-align: right;
+  border: 1px solid #334155;
+}
+
+.saldo-box span {
+  display: block;
+  font-size: 12px;
+  color: #94a3b8;
+}
+
+.saldo-box strong {
+  font-size: 22px;
+  color: #facc15;
+}
+
+/* Layout Principal */
+.container {
+  max-width: 1150px;
+  margin: 24px auto;
+  padding: 0 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+
+.bloco,
+.panel {
+  background: #161a24;
+  border: 1px solid #262c3d;
+  border-radius: 14px;
+  padding: 20px;
+}
+
+.bloco-header,
+.row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 14px;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.btn {
+  background: #2563eb;
+  color: #fff;
+  border: none;
+  padding: 10px 16px;
+  border-radius: 8px;
+  cursor: pointer;
+  font-weight: 600;
+  transition: transform 0.12s ease, opacity 0.15s ease;
+}
+
+.btn:hover:not(:disabled) {
+  transform: translateY(-1px);
+}
+
+.btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.btn.ouro,
+.btn.y {
+  background: #d97706;
+  color: #fff;
+}
+
+.btn.sucesso {
+  background: #16a34a;
+}
+
+.btn.perigo {
+  background: #dc2626;
+}
+
+.btn.secundario,
+.btn.w {
+  background: #334155;
+  color: #f8fafc;
+}
+
+/* Pacotes */
+.pacotes-grid,
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 16px;
+  margin-top: 12px;
+}
+
+.pacote-card,
+.pack {
+  background: #1e2433;
+  border: 1px solid #334155;
+  border-radius: 12px;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.pacote-card.destaque {
+  border-color: #eab308;
+}
+
+/* Grade e Layout das Cartas */
+.cartas-grid,
+.cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(185px, 1fr));
+  gap: 16px;
+  margin-top: 10px;
+  align-items: start;
+}
+
+.card {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 5 / 7;
+  border-radius: 14px;
+  padding: 6px;
+  background: linear-gradient(155deg, #252d3f 0%, #121620 100%);
+  border: 2px solid var(--rc, #19d3e6);
+  box-shadow:
+    0 8px 20px rgba(0, 0, 0, 0.55),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.14);
+  cursor: pointer;
+  user-select: none;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  transition: transform 0.16s ease, box-shadow 0.16s ease, border-color 0.16s ease;
+}
+
+.card:hover {
+  transform: translateY(-4px);
+  box-shadow:
+    0 12px 26px rgba(0, 0, 0, 0.65),
+    0 0 14px color-mix(in srgb, var(--rc, #19d3e6) 35%, transparent);
+}
+
+.card.sel,
+.card.selecionada {
+  border-color: #22c55e;
+  box-shadow:
+    0 0 0 2px rgba(34, 197, 94, 0.45),
+    0 12px 24px rgba(0, 0, 0, 0.65);
+}
+
+.card.r1,
+.borda-1 {
+  border-color: #19d3e6;
+  box-shadow: 0 8px 18px rgba(0, 0, 0, 0.5), 0 0 8px rgba(25, 211, 230, 0.25);
+}
+
+.card.r2,
+.borda-2 {
+  border-color: #b06bff;
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.55), 0 0 14px rgba(176, 107, 255, 0.4);
+}
+
+.card.r3,
+.borda-3 {
+  border-color: #ffd23f;
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.6), 0 0 18px rgba(255, 210, 63, 0.55);
+}
+
+/* Impressão (#01, #02...) no canto superior direito */
+.card-print-badge {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  z-index: 4;
+  padding: 2px 7px;
+  border-radius: 7px;
+  background: rgba(9, 12, 18, 0.86);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  color: #fde047;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.3px;
+  line-height: 1.2;
+}
+
+/* Área da ilustração sem corte agressivo no topo */
+.card .art {
+  position: relative;
+  flex: 1;
+  width: 100%;
+  height: 100%;
+  border-radius: 9px;
+  overflow: hidden;
+  background: #0b0e14;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+.card .art img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center top;
+  display: block;
+}
+
+/* Rodapé: Personagem em destaque + Anime menor logo abaixo */
+.card-footer {
+  position: absolute;
+  left: 6px;
+  right: 6px;
+  bottom: 6px;
+  z-index: 3;
+  padding: 22px 8px 8px;
+  border-bottom-left-radius: 9px;
+  border-bottom-right-radius: 9px;
+  background: linear-gradient(
+    to top,
+    rgba(9, 12, 18, 0.96) 0%,
+    rgba(9, 12, 18, 0.82) 62%,
+    rgba(9, 12, 18, 0) 100%
+  );
+  text-align: center;
+}
+
+.card .nm {
+  font-weight: 800;
+  font-size: 13px;
+  line-height: 1.15;
+  color: #ffffff;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.card .anime-sub {
+  margin-top: 2px;
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 1.2;
+  color: #cbd5e1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.card .st {
+  margin-top: 3px;
+  font-size: 10px;
+  line-height: 1;
+  color: var(--rc, #ffd23f);
+  letter-spacing: 1px;
+}
+
+/* Cartas compactas (vitrine, trocas ou abertura de pacote) */
+.cards.mini,
+#reveal-cards {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.cards.mini .card,
+#reveal-cards .card {
+  width: 145px;
+  flex: none;
+}
+
+.cards.mini .card-print-badge,
+#reveal-cards .card-print-badge {
+  top: 8px;
+  right: 8px;
+  padding: 2px 6px;
+  font-size: 10px;
+}
+
+.cards.mini .card .nm,
+#reveal-cards .card .nm {
+  font-size: 11.5px;
+}
+
+.cards.mini .card .anime-sub,
+#reveal-cards .card .anime-sub {
+  font-size: 9px;
+}
+
+/* Trocas */
+.troca-form {
+  max-width: 380px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 14px;
+}
+
+.troca-colunas,
+.swap {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 20px;
+  margin-top: 12px;
+}
+
+.trocas-lista {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.troca-item {
+  background: #1e2433;
+  border: 1px solid #334155;
+  border-radius: 10px;
+  padding: 12px 14px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
