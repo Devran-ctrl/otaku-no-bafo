@@ -733,3 +733,68 @@ body {
   display: block;
   filter: grayscale(85%) brightness(0.75);
 }
+
+/* Perfil Público & Duelo de Times */
+.duel-scoreboard {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  gap: 14px;
+  align-items: center;
+  margin: 14px 0;
+}
+
+@media (max-width: 700px) {
+  .duel-scoreboard {
+    grid-template-columns: 1fr;
+  }
+}
+
+.duel-box {
+  background: #ffffff;
+  border: 2.5px solid var(--line);
+  border-radius: 16px;
+  padding: 14px;
+  text-align: center;
+  box-shadow: var(--shadow-sm);
+}
+
+.duel-box.win {
+  border-color: #16a34a;
+  box-shadow: 0 5px 0 #16a34a;
+}
+
+.duel-box.lose {
+  border-color: #dc2626;
+  box-shadow: 0 5px 0 #dc2626;
+}
+
+.duel-score {
+  font-family: var(--font-display);
+  font-size: 32px;
+  color: var(--pink);
+  margin: 6px 0;
+}
+
+.duel-dice {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: var(--sun);
+  color: var(--ink);
+  border: 2px solid var(--line);
+  border-radius: 999px;
+  padding: 3px 10px;
+  font-size: 12px;
+  font-weight: 800;
+}
+
+.readonly-badge {
+  display: inline-block;
+  background: var(--sky);
+  color: var(--ink);
+  border: 2px solid var(--line);
+  border-radius: 8px;
+  padding: 2px 8px;
+  font-size: 12px;
+  font-weight: 800;
+}

@@ -308,6 +308,13 @@ let filtroAnimeColecao = "todos";
 let filtroBordaColecao = "todas";
 let buscaTextoColecao = "";
 let ultimoResultadoColeta = null;
+let perfilConsultado = null;
+let cartasPerfilConsultado = [];
+let filtroAnimePerfil = "todos";
+let filtroBordaPerfil = "todas";
+let buscaTextoPerfil = "";
+let ultimoResultadoDuelo = null;
+let duelandoEmAndamento = false;
 
 const ultimoPrintCache = new Map();
 const fallbackImagemCache = new Map();
@@ -1604,6 +1611,491 @@ async function prepararContraproposta(trade) {
   mostrarToast(`Montando contraproposta para ${trade.fromUserName}.`);
 }
 
+async function consultarPerfilJogadorPorId(codigoInformado = null) {
+  const input = document.getElementById("input-id-perfil");
+  const statusEl = document.getElementById("status-busca-perfil");
+  const codigo = (codigoInformado ?? input?.value ?? "").trim().toUpperCase();
+  if (input) input.value = codigo;
+
+  ultimoResultadoDuelo = null;
+  filtroAnimePerfil = "todos";
+  filtroBordaPerfil = "todas";
+  buscaTextoPerfil = "";
+
+  if (!codigo) {
+    if (statusEl) statusEl.textContent = "Digite o código (ID) de 6 caracteres do jogador.";
+    perfilConsultado = null;
+    cartasPerfilConsultado = [];
+    render();
+    return;
+  }
+
+  if (perfilAtual && codigo === perfilAtual.playerId) {
+    perfilConsultado = { ...perfilAtual };
+    cartasPerfilConsultado = [...minhasCartas];
+    if (statusEl) {
+      statusEl.textContent = `Exibindo seu próprio perfil: ${perfilConsultado.nome} (ID: ${perfilConsultado.playerId})`;
+    }
+    render();
+    return;
+  }
+
+  const entradaCache = cacheBuscaJogador.get(codigo);
+  if (entradaCache && Date.now() - entradaCache.ts < TTL_BUSCA_JOGADOR_MS) {
+    perfilConsultado = entradaCache.jogador;
+    cartasPerfilConsultado = entradaCache.cartas;
+    if (statusEl) {
+      statusEl.textContent = perfilConsultado
+        ? `Perfil de ${perfilConsultado.nome} (ID: ${perfilConsultado.playerId}) • ${cartasPerfilConsultado.length} carta(s)`
+        : `Nenhum jogador encontrado com o código "${codigo}".`;
+    }
+    render();
+    return;
+  }
+
+  if (statusEl) statusEl.textContent = "Buscando perfil do jogador...";
+  const qUser = query(collection(db, "users"), where("playerId", "==", codigo));
+  const snapUser = await getDocs(qUser);
+
+  if (snapUser.empty) {
+    cacheBuscaJogador.set(codigo, { jogador: null, cartas: [], ts: Date.now() });
+    perfilConsultado = null;
+    cartasPerfilConsultado = [];
+    if (statusEl) statusEl.textContent = `Nenhum jogador encontrado com o código "${codigo}".`;
+    render();
+    return;
+  }
+
+  const dadosJogador = snapUser.docs[0].data();
+  const qCartas = query(collection(db, "cards"), where("ownerId", "==", dadosJogador.uid));
+  const snapCartas = await getDocs(qCartas);
+  const listaCartas = snapCartas.docs.map((d) => {
+    const data = d.data();
+    return {
+      id: d.id,
+      ...data,
+      classe: normalizarClasse(data.classe, data.characterId)
+    };
+  });
+
+  perfilConsultado = dadosJogador;
+  cartasPerfilConsultado = listaCartas;
+  cacheBuscaJogador.set(codigo, {
+    jogador: perfilConsultado,
+    cartas: cartasPerfilConsultado,
+    ts: Date.now()
+  });
+
+  if (statusEl) {
+    statusEl.textContent = `Perfil de ${perfilConsultado.nome} (ID: ${perfilConsultado.playerId}) • ${cartasPerfilConsultado.length} carta(s)`;
+  }
+  render();
+}
+
+function rolarTimeParaDuelo(perfilJogador, listaCartasJogador) {
+  const slots = obterTimeSlots(perfilJogador);
+  let totalRyous = 0;
+  let escaladas = 0;
+  const detalhes = [];
+
+  for (const def of SLOTS_TIME_DEF) {
+    const cardId = slots[def.key];
+    if (!cardId) continue;
+    const carta = listaCartasJogador.find((c) => c.id === cardId);
+    if (!carta) continue;
+
+    escaladas++;
+    const bonusDupla = calcularBonusDuplaSlot(slots, def.classe);
+    const res = simularRolagemCartaNoSlot(carta, def.classe, bonusDupla);
+    totalRyous += res.ryous;
+    detalhes.push({
+      slotTitulo: def.titulo,
+      personagem: obterPersonagemResolvido(carta),
+      estrelas: Math.min(3, Math.max(1, Number(carta.borda) || 1)),
+      ryous: res.ryous,
+      faixa: res.faixa,
+      afinidade: res.afinidade
+    });
+  }
+
+  return { totalRyous, escaladas, detalhes };
+}
+
+async function desafiarJogadorParaDuelo() {
+  if (!usuarioAtual || !perfilAtual) return;
+  if (!perfilConsultado) {
+    mostrarToast("Busque primeiro o perfil de um adversário pelo código.");
+    return;
+  }
+  if (perfilConsultado.uid === usuarioAtual.uid || perfilConsultado.playerId === perfilAtual.playerId) {
+    mostrarToast("Você não pode duelar contra si mesmo.");
+    return;
+  }
+  if (duelandoEmAndamento) return;
+
+  const meuTime = rolarTimeParaDuelo(perfilAtual, minhasCartas);
+  if (meuTime.escaladas === 0) {
+    mostrarToast("Escale pelo menos 1 carta no seu time antes de duelar!");
+    return;
+  }
+
+  const timeAdversario = rolarTimeParaDuelo(perfilConsultado, cartasPerfilConsultado);
+  if (timeAdversario.escaladas === 0) {
+    mostrarToast(`${perfilConsultado.nome} ainda não possui cartas escaladas no time.`);
+    return;
+  }
+
+  duelandoEmAndamento = true;
+  try {
+    // Em caso de empate exato na soma, desempata com 1 dado d6
+    let desempateInfo = "";
+    let venceu = meuTime.totalRyous > timeAdversario.totalRyous;
+    if (meuTime.totalRyous === timeAdversario.totalRyous) {
+      const dadoMeu = Math.floor(Math.random() * 6) + 1;
+      let dadoAdv = Math.floor(Math.random() * 6) + 1;
+      if (dadoMeu === dadoAdv) {
+        dadoAdv = dadoMeu === 6 ? 5 : dadoMeu + 1;
+      }
+      venceu = dadoMeu > dadoAdv;
+      desempateInfo = `Empate em ${meuTime.totalRyous} Ryous! Dado de desempate: Você (${dadoMeu}) vs ${perfilConsultado.nome} (${dadoAdv}).`;
+    }
+
+    const variacaoMeuSaldo = venceu ? 100 : -50;
+    const variacaoAdvSaldo = venceu ? -50 : 100;
+
+    let novoMeuSaldo = Math.max(0, (perfilAtual.pontos || 0) + variacaoMeuSaldo);
+
+    await runTransaction(db, async (tx) => {
+      const meuRef = doc(db, "users", usuarioAtual.uid);
+      const advRef = doc(db, "users", perfilConsultado.uid);
+      const [meuSnap, advSnap] = await Promise.all([tx.get(meuRef), tx.get(advRef)]);
+
+      const dadosMeu = meuSnap.data() || {};
+      const saldoAtualMeu = Number(dadosMeu.pontos ?? perfilAtual.pontos ?? 0);
+      novoMeuSaldo = Math.max(0, saldoAtualMeu + variacaoMeuSaldo);
+      tx.update(meuRef, { pontos: novoMeuSaldo });
+
+      if (advSnap.exists()) {
+        const dadosAdv = advSnap.data() || {};
+        const saldoAtualAdv = Number(dadosAdv.pontos ?? perfilConsultado.pontos ?? 0);
+        const novoAdvSaldo = Math.max(0, saldoAtualAdv + variacaoAdvSaldo);
+        tx.update(advRef, { pontos: novoAdvSaldo });
+      }
+    });
+
+    perfilAtual.pontos = novoMeuSaldo;
+    if (typeof perfilConsultado.pontos === "number") {
+      perfilConsultado.pontos = Math.max(0, perfilConsultado.pontos + variacaoAdvSaldo);
+    }
+
+    ultimoResultadoDuelo = {
+      venceu,
+      variacaoMeuSaldo,
+      adversarioNome: perfilConsultado.nome,
+      adversarioId: perfilConsultado.playerId,
+      meuTotal: meuTime.totalRyous,
+      advTotal: timeAdversario.totalRyous,
+      meusDetalhes: meuTime.detalhes,
+      advDetalhes: timeAdversario.detalhes,
+      desempateInfo
+    };
+
+    mostrarToast(
+      venceu
+        ? `Vitória no duelo! Você ganhou +100 Ryous!`
+        : `Derrota no duelo! Você perdeu 50 Ryous.`
+    );
+    render();
+  } catch (err) {
+    console.error("Erro ao realizar duelo:", err);
+    mostrarToast(err?.message || "Não foi possível concluir o duelo.");
+  } finally {
+    duelandoEmAndamento = false;
+  }
+}
+
+function renderBlocoTimeSomenteLeitura(perfilAlvo, listaCartasAlvo) {
+  const slots = obterTimeSlots(perfilAlvo);
+  const grupos = [
+    { classe: "defensor", titulo: "🛡️ Defensor (2 slots)" },
+    { classe: "atacante", titulo: "⚔️ Atacante (2 slots)" },
+    { classe: "suporte", titulo: "✨ Suporte (2 slots)" }
+  ];
+
+  return `
+    <div class="team-grid">
+      ${grupos
+        .map((grp) => {
+          const defs = SLOTS_TIME_DEF.filter((d) => d.classe === grp.classe);
+          const bonusDupla = calcularBonusDuplaSlot(slots, grp.classe);
+          return `
+            <div class="team-group">
+              <h3>${grp.titulo}</h3>
+              <div class="team-slots">
+                ${defs
+                  .map((def) => {
+                    const cardId = slots[def.key];
+                    const carta = cardId ? listaCartasAlvo.find((c) => c.id === cardId) : null;
+
+                    if (!carta) {
+                      return `
+                        <div class="slot-box">
+                          <div class="slot-empty" style="cursor:default">Vazio</div>
+                          <div class="slot-meta">${def.titulo}</div>
+                        </div>
+                      `;
+                    }
+
+                    const est = estimarPotencialCartaNoSlot(carta, def.classe, bonusDupla);
+                    return `
+                      <div class="slot-box">
+                        <div class="mini">${criarCardHtml(carta)}</div>
+                        <div class="slot-meta">${est.afinidade} • Máx. ${est.chanceMaximaPercent}%</div>
+                        <div class="slot-meta">${est.minRol}–${est.maxRol} Ryous/h</div>
+                      </div>
+                    `;
+                  })
+                  .join("")}
+              </div>
+            </div>
+          `;
+        })
+        .join("")}
+    </div>
+  `;
+}
+
+function renderPerfilEDuelo(app) {
+  const ocupadoMeuTime = obterIdsNoTime(perfilAtual).size;
+  const slotsAlvo = perfilConsultado ? obterTimeSlots(perfilConsultado) : null;
+  const ocupadosAlvo = perfilConsultado ? obterIdsNoTime(perfilConsultado).size : 0;
+  const ehMeuProprioPerfil =
+    perfilConsultado &&
+    (perfilConsultado.uid === usuarioAtual?.uid || perfilConsultado.playerId === perfilAtual?.playerId);
+
+  const animesDisponiveis = perfilConsultado
+    ? Array.from(new Set(cartasPerfilConsultado.map((c) => obterAnimeResolvido(c)).filter(Boolean))).sort((a, b) =>
+        a.localeCompare(b, "pt-BR", { sensitivity: "base" })
+      )
+    : [];
+
+  if (filtroAnimePerfil !== "todos" && !animesDisponiveis.includes(filtroAnimePerfil)) {
+    filtroAnimePerfil = "todos";
+  }
+
+  const termoBusca = normalizarBuscaColecao(buscaTextoPerfil);
+  const cartasFiltradas = perfilConsultado
+    ? cartasPerfilConsultado.filter((c) => {
+        const animeCarta = obterAnimeResolvido(c);
+        const personagemCarta = obterPersonagemResolvido(c);
+        const bordaNum = Math.min(3, Math.max(1, Number(c.borda) || 1));
+        if (filtroAnimePerfil !== "todos" && animeCarta !== filtroAnimePerfil) return false;
+        if (filtroBordaPerfil !== "todas" && bordaNum !== Number(filtroBordaPerfil)) return false;
+        if (termoBusca) {
+          const matchP = normalizarBuscaColecao(personagemCarta).includes(termoBusca);
+          const matchA = normalizarBuscaColecao(animeCarta).includes(termoBusca);
+          if (!matchP && !matchA) return false;
+        }
+        return true;
+      })
+    : [];
+
+  app.innerHTML = `
+    <h1>Perfil & Duelo por Código</h1>
+    <p class="sub">Digite o código (ID) de um jogador para ver o time montado, visualizar sua coleção e desafiá-lo para um duelo de Ryous.</p>
+
+    <div class="panel">
+      <div class="row" style="margin-bottom:10px">
+        <input
+          id="input-id-perfil"
+          class="txt"
+          type="text"
+          maxlength="6"
+          placeholder="Ex: A7K9M2"
+          style="max-width:220px;text-transform:uppercase"
+          value="${perfilConsultado?.playerId || ""}"
+        >
+        <button type="button" class="btn y" id="btn-buscar-perfil-id">Ver Perfil</button>
+        ${
+          perfilConsultado && !ehMeuProprioPerfil
+            ? `<button type="button" class="btn" id="btn-desafiar-duelo" ${duelandoEmAndamento ? "disabled" : ""}>🎲 Desafiar para Duelo</button>`
+            : ""
+        }
+      </div>
+      <p id="status-busca-perfil" class="sub" style="margin-bottom:0">
+        ${
+          perfilConsultado
+            ? `Perfil de <b>${perfilConsultado.nome}</b> (ID: <b>${perfilConsultado.playerId}</b>) • ${cartasPerfilConsultado.length} carta(s) na coleção`
+            : "Informe o código de 6 caracteres de outro jogador para inspecionar o perfil ou duelar."
+        }
+      </p>
+    </div>
+
+    ${
+      ultimoResultadoDuelo
+        ? `
+          <div class="panel ${ultimoResultadoDuelo.venceu ? "c" : ""}">
+            <div class="row" style="margin-bottom:8px">
+              <h2>${ultimoResultadoDuelo.venceu ? "🏆 Vitória no Duelo! (+100 Ryous)" : "💥 Derrota no Duelo! (-50 Ryous)"}</h2>
+              <span class="sp"></span>
+              <span class="duel-dice">🎲 Rolagem de Time</span>
+            </div>
+            ${ultimoResultadoDuelo.desempateInfo ? `<p class="sub" style="font-weight:800">${ultimoResultadoDuelo.desempateInfo}</p>` : ""}
+
+            <div class="duel-scoreboard">
+              <div class="duel-box ${ultimoResultadoDuelo.venceu ? "win" : "lose"}">
+                <b>Você (${perfilAtual?.nome || "Jogador"})</b>
+                <div class="duel-score">${ultimoResultadoDuelo.meuTotal} Ryous</div>
+                <div class="slot-meta">${ultimoResultadoDuelo.meusDetalhes.map((d) => `${d.personagem} (${"★".repeat(d.estrelas)}): +${d.ryous}`).join(" • ") || "Sem cartas"}</div>
+              </div>
+              <div class="vs">VS</div>
+              <div class="duel-box ${!ultimoResultadoDuelo.venceu ? "win" : "lose"}">
+                <b>${ultimoResultadoDuelo.adversarioNome} (ID: ${ultimoResultadoDuelo.adversarioId})</b>
+                <div class="duel-score">${ultimoResultadoDuelo.advTotal} Ryous</div>
+                <div class="slot-meta">${ultimoResultadoDuelo.advDetalhes.map((d) => `${d.personagem} (${"★".repeat(d.estrelas)}): +${d.ryous}`).join(" • ") || "Sem cartas"}</div>
+              </div>
+            </div>
+          </div>
+        `
+        : ""
+    }
+
+    ${
+      perfilConsultado
+        ? `
+          <div class="panel c" id="perfil-consultado-time">
+            <div class="row" style="margin-bottom:8px">
+              <div>
+                <h2>Perfil de ${perfilConsultado.nome} <span class="tag">ID: ${perfilConsultado.playerId}</span></h2>
+                <p class="sub" style="margin-bottom:0">
+                  Time montado: <b>${ocupadosAlvo}/6</b> • Seu time atual: <b>${ocupadoMeuTime}/6</b> •
+                  Regras do duelo: vencedor ganha <b>+100 Ryous</b> e perdedor perde <b>-50 Ryous</b>.
+                </p>
+              </div>
+              <span class="sp"></span>
+              ${
+                !ehMeuProprioPerfil
+                  ? `<button type="button" class="btn y" id="btn-desafiar-duelo-2" ${duelandoEmAndamento ? "disabled" : ""}>🎲 Duelar Agora</button>`
+                  : `<span class="readonly-badge">Seu Perfil</span>`
+              }
+            </div>
+
+            ${renderBlocoTimeSomenteLeitura(perfilConsultado, cartasPerfilConsultado)}
+          </div>
+
+          <div class="panel" id="perfil-consultado-colecao">
+            <div class="row" style="margin-bottom:12px">
+              <h2 style="font-size:20px;margin:0">
+                Coleção de ${perfilConsultado.nome} (${cartasFiltradas.length}/${cartasPerfilConsultado.length})
+              </h2>
+              <span class="sp"></span>
+              <span class="readonly-badge">👁️ Apenas visualização</span>
+            </div>
+
+            <div class="row" style="margin-bottom:14px">
+              <input
+                id="input-busca-perfil-colecao"
+                class="txt"
+                type="text"
+                placeholder="Buscar personagem ou anime..."
+                style="min-width:220px;flex:1;max-width:300px"
+                value="${buscaTextoPerfil.replace(/"/g, "&quot;")}"
+              >
+
+              <label style="font-size:13px;font-weight:800;display:flex;align-items:center;gap:6px">
+                Anime:
+                <select id="filtro-anime-perfil" class="txt">
+                  <option value="todos" ${filtroAnimePerfil === "todos" ? "selected" : ""}>Todos os animes</option>
+                  ${animesDisponiveis
+                    .map(
+                      (animeNome) =>
+                        `<option value="${animeNome.replace(/"/g, "&quot;")}" ${
+                          filtroAnimePerfil === animeNome ? "selected" : ""
+                        }>${animeNome}</option>`
+                    )
+                    .join("")}
+                </select>
+              </label>
+
+              <label style="font-size:13px;font-weight:800;display:flex;align-items:center;gap:6px">
+                Borda:
+                <select id="filtro-borda-perfil" class="txt">
+                  <option value="todas" ${filtroBordaPerfil === "todas" ? "selected" : ""}>Todas as bordas</option>
+                  <option value="1" ${filtroBordaPerfil === "1" ? "selected" : ""}>★ 1 Estrela</option>
+                  <option value="2" ${filtroBordaPerfil === "2" ? "selected" : ""}>★★ 2 Estrelas</option>
+                  <option value="3" ${filtroBordaPerfil === "3" ? "selected" : ""}>★★★ 3 Estrelas</option>
+                </select>
+              </label>
+            </div>
+
+            ${
+              cartasPerfilConsultado.length === 0
+                ? `<div class="empty"><p class="sub">Este jogador ainda não possui cartas na coleção.</p></div>`
+                : cartasFiltradas.length === 0
+                ? `<div class="empty"><p class="sub">Nenhuma carta encontrada com esses filtros.</p></div>`
+                : `
+                  <div class="cards" id="perfil-consultado-grid">
+                    ${cartasFiltradas
+                      .map((c) => {
+                        const noTimeAlvo = slotsAlvo && Object.values(slotsAlvo).includes(c.id);
+                        return `
+                          <div style="position:relative">
+                            ${criarCardHtml(c, c.inTrade ? "em-troca" : "")}
+                            ${noTimeAlvo ? `<span class="qd">NO TIME</span>` : ""}
+                          </div>
+                        `;
+                      })
+                      .join("")}
+                  </div>
+                `
+            }
+          </div>
+        `
+        : ""
+    }
+  `;
+
+  if (perfilConsultado) {
+    vincularVisualizacaoCartas(document.getElementById("perfil-consultado-time"), cartasPerfilConsultado);
+    vincularVisualizacaoCartas(document.getElementById("perfil-consultado-grid"), cartasFiltradas);
+  }
+
+  document.getElementById("btn-buscar-perfil-id")?.addEventListener("click", () => consultarPerfilJogadorPorId());
+  document.getElementById("input-id-perfil")?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      consultarPerfilJogadorPorId();
+    }
+  });
+
+  document.getElementById("btn-desafiar-duelo")?.addEventListener("click", desafiarJogadorParaDuelo);
+  document.getElementById("btn-desafiar-duelo-2")?.addEventListener("click", desafiarJogadorParaDuelo);
+
+  const inputBuscaPerfil = document.getElementById("input-busca-perfil-colecao");
+  inputBuscaPerfil?.addEventListener("input", (e) => {
+    buscaTextoPerfil = e.target.value;
+    const cursorPos = e.target.selectionStart;
+    renderPerfilEDuelo(app);
+    const novoInput = document.getElementById("input-busca-perfil-colecao");
+    if (novoInput) {
+      novoInput.focus();
+      if (typeof cursorPos === "number") {
+        novoInput.setSelectionRange(cursorPos, cursorPos);
+      }
+    }
+  });
+
+  document.getElementById("filtro-anime-perfil")?.addEventListener("change", (e) => {
+    filtroAnimePerfil = e.target.value;
+    renderPerfilEDuelo(app);
+  });
+
+  document.getElementById("filtro-borda-perfil")?.addEventListener("change", (e) => {
+    filtroBordaPerfil = e.target.value;
+    renderPerfilEDuelo(app);
+  });
+}
+
 function renderBlocoTime(slots) {
   const grupos = [
     { classe: "defensor", titulo: "🛡️ Defensor (2 slots)" },
@@ -1744,7 +2236,7 @@ function renderSeletorCartaParaSlot(slots) {
 
 function obterRotaAtual() {
   const hash = (window.location.hash || "#inicio").replace(/^#/, "");
-  return ["inicio", "pacotes", "colecao", "trocas"].includes(hash) ? hash : "inicio";
+  return ["inicio", "pacotes", "colecao", "trocas", "jogadores"].includes(hash) ? hash : "inicio";
 }
 
 function renderNav(rota) {
@@ -1757,7 +2249,8 @@ function renderNav(rota) {
     { id: "inicio", label: "Início" },
     { id: "pacotes", label: "Pacotes" },
     { id: "colecao", label: "Coleção", badge: minhasCartas.length },
-    { id: "trocas", label: "Trocas", badge: pendentesRecebidas > 0 ? pendentesRecebidas : null }
+    { id: "trocas", label: "Trocas", badge: pendentesRecebidas > 0 ? pendentesRecebidas : null },
+    { id: "jogadores", label: "Perfil & Duelo" }
   ];
 
   nav.innerHTML = itens
@@ -1828,6 +2321,7 @@ function renderInicio(app) {
           <div class="row">
             <a class="btn" href="#pacotes" style="text-decoration:none">Abrir Pacotes</a>
             <a class="btn y" href="#trocas" style="text-decoration:none">Trocar Cartas</a>
+            <a class="btn w" href="#jogadores" style="text-decoration:none">Perfil & Duelo</a>
             ${criarBotaoDiscordHtml()}
           </div>
         </div>
@@ -2412,6 +2906,7 @@ function render() {
   if (rota === "pacotes") renderPacotes(app);
   else if (rota === "colecao") renderColecao(app);
   else if (rota === "trocas") renderTrocas(app);
+  else if (rota === "jogadores") renderPerfilEDuelo(app);
   else renderInicio(app);
 }
 
@@ -2581,6 +3076,9 @@ onAuthStateChanged(auth, async (user) => {
       contrapropostaOrigemId = null;
       slotAtivoSelecao = null;
       limpezaEstadoSessaoFeita = false;
+      perfilConsultado = null;
+      cartasPerfilConsultado = [];
+      ultimoResultadoDuelo = null;
       render();
       return;
     }

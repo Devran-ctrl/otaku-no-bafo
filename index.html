@@ -286,6 +286,15 @@ details[open] summary{margin-bottom:16px}
 .vol{font-family:"Dela Gothic One";font-size:30px;color:var(--pink);-webkit-text-stroke:1px var(--ink)}
 .empty{padding:26px;text-align:center}
 .toast{position:fixed;bottom:22px;left:50%;transform:translateX(-50%);background:var(--sun);color:var(--ink);border:3px solid var(--ink);padding:10px 20px;border-radius:6px;font-weight:800;z-index:80;display:none;box-shadow:4px 4px 0 var(--ink)}
+/* perfil publico & duelo */
+.duel-scoreboard{display:grid;grid-template-columns:1fr auto 1fr;gap:14px;align-items:center;margin:14px 0}
+@media(max-width:700px){.duel-scoreboard{grid-template-columns:1fr}}
+.duel-box{background:#fff;border:3px solid var(--ink);border-radius:8px;padding:14px;text-align:center}
+.duel-box.win{border-color:#16a34a;box-shadow:4px 4px 0 #16a34a}
+.duel-box.lose{border-color:#dc2626;box-shadow:4px 4px 0 #dc2626}
+.duel-score{font-family:"Dela Gothic One";font-size:32px;color:var(--pink);-webkit-text-stroke:1px var(--ink);margin:6px 0}
+.duel-dice{display:inline-flex;align-items:center;gap:6px;background:var(--sun);color:var(--ink);border:2px solid var(--ink);border-radius:99px;padding:3px 10px;font-size:12px;font-weight:800}
+.readonly-badge{display:inline-block;background:var(--cyan);color:var(--ink);border:2px solid var(--ink);border-radius:6px;padding:2px 8px;font-size:12px;font-weight:800}
 </style>
 </head>
 <body>
