@@ -22,6 +22,7 @@ const UMA_HORA_MS = 60 * 60 * 1000;
 const TRINTA_MINUTOS_MS = 30 * 60 * 1000;
 const CACHE_CATALOGO_KEY = "otaku_bafo_catalogo_local_v1";
 const TTL_TROCAS_MS = 60 * 1000;
+const TTL_BUSCA_JOGADOR_MS = 45 * 1000;
 
 const PRECO_PACOTE_CLASSICO = 130;
 const PRECO_PACOTE_PREMIUM = 350;
@@ -299,6 +300,7 @@ let trocasEnviadas = [];
 let ultimaAtualizacaoTrocas = 0;
 let abaTrocas = "proposta";
 let carregandoSessao = false;
+let limpezaEstadoSessaoFeita = false;
 let slotAtivoSelecao = null;
 let filtroClasseSlot = "todas";
 let ordenacaoEstrelasSlot = "padrao";
@@ -309,6 +311,7 @@ let ultimoResultadoColeta = null;
 
 const ultimoPrintCache = new Map();
 const fallbackImagemCache = new Map();
+const cacheBuscaJogador = new Map();
 
 function mostrarToast(msg) {
   let toast = document.getElementById("toast");
@@ -860,12 +863,7 @@ async function garantirPerfilUsuario(user, nomeInformado = "", snapExistente = n
     "Jogador";
 
   if (!snap.exists()) {
-    let playerId = gerarPlayerId();
-    for (let i = 0; i < 6; i++) {
-      const check = await getDocs(query(collection(db, "users"), where("playerId", "==", playerId)));
-      if (check.empty) break;
-      playerId = gerarPlayerId();
-    }
+    const playerId = gerarPlayerId();
 
     const agora = Date.now();
     const novoPerfil = {
@@ -956,6 +954,16 @@ async function carregarTrocasUsuario(forcar = false) {
   ultimaAtualizacaoTrocas = Date.now();
 }
 
+async function sincronizarCachePrintsComCartas(cartas = []) {
+  for (const c of cartas) {
+    const cid = c?.characterId;
+    const p = Number(c?.print) || 0;
+    if (cid && p > (ultimoPrintCache.get(cid) ?? 0)) {
+      ultimoPrintCache.set(cid, p);
+    }
+  }
+}
+
 async function carregarDadosJogo(opcoes = {}) {
   if (!usuarioAtual) return;
 
@@ -981,29 +989,33 @@ async function carregarDadosJogo(opcoes = {}) {
       classe: normalizarClasse(data.classe, data.characterId)
     };
   });
+  sincronizarCachePrintsComCartas(minhasCartas);
 
-  const idsNoTime = obterIdsNoTime(perfilAtual);
-  const slotsAtuais = obterTimeSlots(perfilAtual);
-  let slotsAlterados = false;
-  for (const def of SLOTS_TIME_DEF) {
-    const cid = slotsAtuais[def.key];
-    if (cid && !minhasCartas.some((c) => c.id === cid)) {
-      slotsAtuais[def.key] = null;
-      slotsAlterados = true;
+  if (!limpezaEstadoSessaoFeita) {
+    limpezaEstadoSessaoFeita = true;
+    const idsNoTime = obterIdsNoTime(perfilAtual);
+    const slotsAtuais = obterTimeSlots(perfilAtual);
+    let slotsAlterados = false;
+    for (const def of SLOTS_TIME_DEF) {
+      const cid = slotsAtuais[def.key];
+      if (cid && !minhasCartas.some((c) => c.id === cid)) {
+        slotsAtuais[def.key] = null;
+        slotsAlterados = true;
+      }
     }
-  }
-  if (slotsAlterados) {
-    perfilAtual.timeSlots = slotsAtuais;
-    await updateDoc(doc(db, "users", usuarioAtual.uid), { timeSlots: slotsAtuais }).catch(() => {});
-  }
+    if (slotsAlterados) {
+      perfilAtual.timeSlots = slotsAtuais;
+      await updateDoc(doc(db, "users", usuarioAtual.uid), { timeSlots: slotsAtuais }).catch(() => {});
+    }
 
-  if (Array.isArray(perfilAtual.vitrineIds)) {
-    const vitrineValida = perfilAtual.vitrineIds.filter(
-      (id) => minhasCartas.some((c) => c.id === id) && !idsNoTime.has(id)
-    );
-    if (vitrineValida.length !== perfilAtual.vitrineIds.length) {
-      perfilAtual.vitrineIds = vitrineValida;
-      await updateDoc(doc(db, "users", usuarioAtual.uid), { vitrineIds: vitrineValida }).catch(() => {});
+    if (Array.isArray(perfilAtual.vitrineIds)) {
+      const vitrineValida = perfilAtual.vitrineIds.filter(
+        (id) => minhasCartas.some((c) => c.id === id) && !idsNoTime.has(id)
+      );
+      if (vitrineValida.length !== perfilAtual.vitrineIds.length) {
+        perfilAtual.vitrineIds = vitrineValida;
+        await updateDoc(doc(db, "users", usuarioAtual.uid), { vitrineIds: vitrineValida }).catch(() => {});
+      }
     }
   }
 
@@ -1221,32 +1233,20 @@ async function abrirPacoteFirestore(tipoPacote, quantidade, custo) {
       const userRef = doc(db, "users", usuarioAtual.uid);
       const userSnap = await tx.get(userRef);
 
-      const idsUnicos = [...new Set(cartasCriadas.map((c) => c.characterId))];
-      const snapsPrints = await Promise.all(
-        idsUnicos.map((id) => tx.get(doc(db, "characterPrints", id)))
-      );
-
-      const contadorServidor = new Map();
-      idsUnicos.forEach((id, i) => {
-        const atual = snapsPrints[i]?.exists() ? Number(snapsPrints[i].data().ultimoPrint || 0) : 0;
-        contadorServidor.set(id, atual);
-      });
-
+      const maiorPrintPorPersonagem = new Map();
       for (const c of cartasCriadas) {
-        const prox = (contadorServidor.get(c.characterId) || 0) + 1;
-        contadorServidor.set(c.characterId, prox);
-        ultimoPrintCache.set(c.characterId, prox);
-        c.print = prox;
-
         const { _docRef, _ordem, ...payload } = c;
         tx.set(_docRef, {
           ...payload,
-          print: prox,
           createdAt: serverTimestamp()
         });
+        const atualMax = maiorPrintPorPersonagem.get(c.characterId) ?? 0;
+        if ((Number(c.print) || 1) > atualMax) {
+          maiorPrintPorPersonagem.set(c.characterId, Number(c.print) || 1);
+        }
       }
 
-      for (const [charId, ultimoPrint] of contadorServidor.entries()) {
+      for (const [charId, ultimoPrint] of maiorPrintPorPersonagem.entries()) {
         tx.set(doc(db, "characterPrints", charId), { ultimoPrint }, { merge: true });
       }
 
@@ -1301,11 +1301,25 @@ async function buscarJogadorPorId(codigoInformado = null, limparSelecao = true) 
     return;
   }
 
+  const entradaCache = cacheBuscaJogador.get(codigo);
+  if (entradaCache && Date.now() - entradaCache.ts < TTL_BUSCA_JOGADOR_MS) {
+    jogadorAlvo = entradaCache.jogador;
+    cartasAlvo = entradaCache.cartas;
+    if (statusEl) {
+      statusEl.textContent = jogadorAlvo
+        ? `Jogador: ${jogadorAlvo.nome} (ID: ${jogadorAlvo.playerId}) • ${cartasAlvo.length} carta(s)`
+        : `Nenhum jogador encontrado com o ID "${codigo}".`;
+    }
+    render();
+    return;
+  }
+
   if (statusEl) statusEl.textContent = "Buscando jogador...";
   const qUser = query(collection(db, "users"), where("playerId", "==", codigo));
   const snapUser = await getDocs(qUser);
 
   if (snapUser.empty) {
+    cacheBuscaJogador.set(codigo, { jogador: null, cartas: [], ts: Date.now() });
     if (statusEl) statusEl.textContent = `Nenhum jogador encontrado com o ID "${codigo}".`;
     jogadorAlvo = null;
     cartasAlvo = [];
@@ -1317,6 +1331,7 @@ async function buscarJogadorPorId(codigoInformado = null, limparSelecao = true) 
   const qAlvo = query(collection(db, "cards"), where("ownerId", "==", jogadorAlvo.uid));
   const snapAlvo = await getDocs(qAlvo);
   cartasAlvo = snapAlvo.docs.map((d) => ({ id: d.id, ...d.data() }));
+  cacheBuscaJogador.set(codigo, { jogador: jogadorAlvo, cartas: cartasAlvo, ts: Date.now() });
 
   if (statusEl) {
     statusEl.textContent = `Jogador: ${jogadorAlvo.nome} (ID: ${jogadorAlvo.playerId}) • ${cartasAlvo.length} carta(s)`;
@@ -1396,12 +1411,25 @@ async function enviarPropostaTroca() {
       });
     });
 
+    const idsBloqueados = new Set([
+      ...minhasSelecionadas.map((c) => c.id),
+      ...alvoSelecionadas.map((c) => c.id)
+    ]);
+    minhasCartas = minhasCartas.map((c) => (idsBloqueados.has(c.id) ? { ...c, inTrade: true } : c));
+    cartasAlvo = cartasAlvo.map((c) => (idsBloqueados.has(c.id) ? { ...c, inTrade: true } : c));
+    if (contrapropostaOrigemId) {
+      trocasRecebidas = trocasRecebidas.map((t) =>
+        t.id === contrapropostaOrigemId ? { ...t, status: "countered" } : t
+      );
+    }
     ofertadasIds.clear();
     solicitadasIds.clear();
+    cacheBuscaJogador.clear();
     contrapropostaOrigemId = null;
     abaTrocas = "enviadas";
     mostrarToast("Proposta enviada e cartas bloqueadas para troca!");
-    await carregarDadosJogo({ incluirTrocas: true, forcarTrocas: true });
+    await carregarTrocasUsuario(true);
+    render();
   } catch (err) {
     console.error("Erro ao enviar proposta de troca:", err);
     mostrarToast(err?.message || "Não foi possível enviar a proposta.");
@@ -1511,8 +1539,9 @@ async function aceitarTroca(tradeId) {
       });
     });
 
+    cacheBuscaJogador.clear();
     mostrarToast("Troca concluída com sucesso!");
-    await carregarDadosJogo({ incluirTrocas: true, forcarTrocas: true, atualizarAlvo: true });
+    await carregarDadosJogo({ incluirTrocas: true, forcarTrocas: true });
   } catch (err) {
     console.error("Erro ao aceitar troca:", err);
     mostrarToast(err?.message || "Não foi possível concluir a troca.");
@@ -1545,8 +1574,20 @@ async function recusarOuCancelarTroca(tradeId, novoStatus) {
       });
     });
 
+    const trocaAlvo = [...trocasRecebidas, ...trocasEnviadas].find((t) => t.id === tradeId);
+    const idsLiberar = new Set([
+      ...(trocaAlvo?.offeredCardIds || []),
+      ...(trocaAlvo?.requestedCardIds || [])
+    ]);
+    if (idsLiberar.size > 0) {
+      minhasCartas = minhasCartas.map((c) => (idsLiberar.has(c.id) ? { ...c, inTrade: false } : c));
+      cartasAlvo = cartasAlvo.map((c) => (idsLiberar.has(c.id) ? { ...c, inTrade: false } : c));
+    }
+    trocasRecebidas = trocasRecebidas.map((t) => (t.id === tradeId ? { ...t, status: novoStatus } : t));
+    trocasEnviadas = trocasEnviadas.map((t) => (t.id === tradeId ? { ...t, status: novoStatus } : t));
+    cacheBuscaJogador.clear();
     mostrarToast(novoStatus === "rejected" ? "Proposta recusada." : "Proposta cancelada.");
-    await carregarDadosJogo({ incluirTrocas: true, forcarTrocas: true, atualizarAlvo: true });
+    render();
   } catch (err) {
     console.error("Erro ao atualizar troca:", err);
     mostrarToast(err?.message || "Erro ao atualizar proposta.");
@@ -2271,7 +2312,10 @@ function renderTrocas(app) {
   document.getElementById("btn-buscar-id")?.addEventListener("click", () => buscarJogadorPorId());
   document.getElementById("btn-enviar-troca")?.addEventListener("click", enviarPropostaTroca);
 
-  app.querySelectorAll(".side:first-of-type .card").forEach((el) => {
+  const sideEsquerda = app.querySelector(".side:first-of-type");
+  const sideDireita = app.querySelector(".side:last-of-type");
+
+  sideEsquerda?.querySelectorAll(".card").forEach((el) => {
     el.addEventListener("click", () => {
       const id = el.getAttribute("data-card-id");
       if (!id) return;
@@ -2280,13 +2324,19 @@ function renderTrocas(app) {
         mostrarToast("Essa carta já está em uma troca.");
         return;
       }
-      if (ofertadasIds.has(id)) ofertadasIds.delete(id);
-      else ofertadasIds.add(id);
-      render();
+      if (ofertadasIds.has(id)) {
+        ofertadasIds.delete(id);
+        el.classList.remove("sel");
+      } else {
+        ofertadasIds.add(id);
+        el.classList.add("sel");
+      }
+      const tituloEsq = sideEsquerda.querySelector("h3");
+      if (tituloEsq) tituloEsq.textContent = `Suas Cartas (${ofertadasIds.size} selecionada(s))`;
     });
   });
 
-  app.querySelectorAll(".side:last-of-type .card").forEach((el) => {
+  sideDireita?.querySelectorAll(".card").forEach((el) => {
     el.addEventListener("click", () => {
       const id = el.getAttribute("data-card-id");
       if (!id) return;
@@ -2295,9 +2345,17 @@ function renderTrocas(app) {
         mostrarToast("Essa carta já está em uma troca.");
         return;
       }
-      if (solicitadasIds.has(id)) solicitadasIds.delete(id);
-      else solicitadasIds.add(id);
-      render();
+      if (solicitadasIds.has(id)) {
+        solicitadasIds.delete(id);
+        el.classList.remove("sel");
+      } else {
+        solicitadasIds.add(id);
+        el.classList.add("sel");
+      }
+      const tituloDir = sideDireita.querySelector("h3");
+      if (tituloDir) {
+        tituloDir.textContent = `Cartas de ${jogadorAlvo?.nome || "Alvo"} (${solicitadasIds.size} selecionada(s))`;
+      }
     });
   });
 
@@ -2522,6 +2580,7 @@ onAuthStateChanged(auth, async (user) => {
       solicitadasIds.clear();
       contrapropostaOrigemId = null;
       slotAtivoSelecao = null;
+      limpezaEstadoSessaoFeita = false;
       render();
       return;
     }
