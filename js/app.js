@@ -22,6 +22,9 @@ const TRINTA_MINUTOS_MS = 30 * 60 * 1000;
 const UMA_HORA_MS = 60 * 60 * 1000;
 const CACHE_CATALOGO_KEY = "otaku_bafo_catalogo_local_v1";
 
+// Substitua pelo link de convite do servidor Discord do jogo quando estiver pronto
+const LINK_DISCORD_JOGO = "#discord-pendente";
+
 const PRECO_PACOTE_CLASSICO = 130;
 const PRECO_PACOTE_PREMIUM = 350;
 
@@ -145,10 +148,12 @@ let perfilAtual = null;
 let minhasCartas = [];
 let jogadorAlvo = null;
 let cartasAlvo = [];
+let trocasRecebidas = [];
+let trocasEnviadas = [];
 let ofertadasIds = new Set();
 let solicitadasIds = new Set();
 let contrapropostaOrigemId = null;
-let abaTrocas = "recebidas";
+let abaTrocas = "proposta";
 let slotAtivoSelecao = null;
 let filtroClasseSlot = "todas";
 let ordenacaoEstrelasSlot = "padrao";
@@ -157,6 +162,47 @@ let carregandoSessao = false;
 
 const ultimoPrintCache = new Map();
 const fallbackImagemCache = new Map();
+
+function criarBotaoDiscordHtml(extraStyle = "") {
+  const temLinkConfigurado =
+    typeof LINK_DISCORD_JOGO === "string" &&
+    /^https?:\/\//i.test(LINK_DISCORD_JOGO.trim());
+
+  if (temLinkConfigurado) {
+    return `
+      <a
+        class="btn w btn-discord-jogo"
+        href="${LINK_DISCORD_JOGO.trim()}"
+        target="_blank"
+        rel="noopener noreferrer"
+        style="text-decoration:none;${extraStyle}"
+      >
+        Discord do Jogo
+      </a>
+    `;
+  }
+
+  return `
+    <button
+      type="button"
+      class="btn w btn-discord-jogo"
+      data-discord-pendente="1"
+      style="${extraStyle}"
+    >
+      Discord do Jogo
+    </button>
+  `;
+}
+
+function vincularEventosDiscord(container = document) {
+  container.querySelectorAll("[data-discord-pendente]").forEach((btn) => {
+    if (btn.dataset.discordBound) return;
+    btn.dataset.discordBound = "1";
+    btn.addEventListener("click", () => {
+      mostrarToast("Adicione o link do convite do Discord em LINK_DISCORD_JOGO no app.js.");
+    });
+  });
+}
 
 function normalizarClasse(classe, characterId = "") {
   if (classe && CLASSES_INFO[classe]) return classe;
@@ -292,20 +338,17 @@ function sortearBorda(tipoPacote) {
   const r = Math.random();
 
   if (tipoPacote === "premium") {
-    // 1★: 45% | 2★: 38% | 3★: 17%
     if (r < 0.17) return 3;
     if (r < 0.55) return 2;
     return 1;
   }
 
   if (tipoPacote === "classico") {
-    // 1★: 70% | 2★: 23% | 3★: 7%
     if (r < 0.07) return 3;
     if (r < 0.30) return 2;
     return 1;
   }
 
-  // Pacote grátis: 1★: 82% | 2★: 15% | 3★: 3%
   if (r < 0.03) return 3;
   if (r < 0.18) return 2;
   return 1;
@@ -321,7 +364,7 @@ function sortearItemPonderado(itens, seletorPeso) {
   return itens[itens.length - 1];
 }
 
-function sortearCartasPacote(tipoPacote, quantidade, cartasAtuais = []) {
+function sortearCartasPacote(tipoPacote, quantidade) {
   const idsNoPacote = new Set();
   const resultado = [];
 
@@ -329,7 +372,6 @@ function sortearCartasPacote(tipoPacote, quantidade, cartasAtuais = []) {
     let pool = CATALOGO.filter((item) => !idsNoPacote.has(item.id));
     if (pool.length === 0) pool = [...CATALOGO];
 
-    // Chance igual para todos os personagens do catálogo; a raridade fica na borda por pacote
     const ponderados = pool.map((item) => ({
       item,
       peso: 1
@@ -598,6 +640,39 @@ async function garantirPerfilUsuario(user, nomeInformado = "") {
   return dados;
 }
 
+async function carregarTrocasUsuario() {
+  if (!usuarioAtual) {
+    trocasRecebidas = [];
+    trocasEnviadas = [];
+    return;
+  }
+
+  try {
+    const qRec = query(collection(db, "trades"), where("toUserId", "==", usuarioAtual.uid));
+    const qEnv = query(collection(db, "trades"), where("fromUserId", "==", usuarioAtual.uid));
+
+    const [snapRec, snapEnv] = await Promise.all([getDocs(qRec), getDocs(qEnv)]);
+
+    const ordenarPorData = (a, b) => {
+      const ta = a.createdAt?.seconds ? a.createdAt.seconds * 1000 : Number(a.createdAt) || 0;
+      const tb = b.createdAt?.seconds ? b.createdAt.seconds * 1000 : Number(b.createdAt) || 0;
+      return tb - ta;
+    };
+
+    trocasRecebidas = snapRec.docs
+      .map((d) => ({ id: d.id, ...d.data() }))
+      .sort(ordenarPorData);
+
+    trocasEnviadas = snapEnv.docs
+      .map((d) => ({ id: d.id, ...d.data() }))
+      .sort(ordenarPorData);
+  } catch (err) {
+    console.warn("Não foi possível carregar trocas:", err);
+    trocasRecebidas = [];
+    trocasEnviadas = [];
+  }
+}
+
 async function carregarDadosJogo() {
   if (!usuarioAtual) return;
   await carregarCatalogoAmplo();
@@ -641,6 +716,7 @@ async function carregarDadosJogo() {
     });
   }
 
+  await carregarTrocasUsuario();
   render();
 }
 
@@ -781,7 +857,7 @@ async function abrirPacoteFirestore(tipoPacote, quantidade, custo) {
     await carregarCatalogoAmplo();
   }
 
-  const baseSorteados = sortearCartasPacote(tipoPacote, quantidade, minhasCartas);
+  const baseSorteados = sortearCartasPacote(tipoPacote, quantidade);
 
   const printsLocais = new Map();
   const cartasCriadas = baseSorteados.map(({ base, borda, classe }, idx) => {
@@ -810,7 +886,6 @@ async function abrirPacoteFirestore(tipoPacote, quantidade, custo) {
     };
   });
 
-  // Exibe o modal imediatamente sem esperar a ida e volta do Firestore
   minhasCartas = [...minhasCartas, ...cartasCriadas];
   if (custo > 0) {
     perfilAtual.pontos = Math.max(0, (perfilAtual.pontos || 0) - custo);
@@ -822,7 +897,6 @@ async function abrirPacoteFirestore(tipoPacote, quantidade, custo) {
   render();
   abrirModalRevelacao(cartasCriadas);
 
-  // Persiste no Firestore em segundo plano
   try {
     await runTransaction(db, async (tx) => {
       const userRef = doc(db, "users", usuarioAtual.uid);
@@ -889,18 +963,20 @@ async function abrirPacoteFirestore(tipoPacote, quantidade, custo) {
   }
 }
 
-async function buscarJogadorPorId(codigoInformado = null) {
+async function buscarJogadorPorId(codigoInformado = null, limparSelecao = true) {
   const input = document.getElementById("input-id-alvo");
   const statusEl = document.getElementById("status-busca-jogador");
-  if (!input || !statusEl) return;
 
-  const codigo = (codigoInformado ?? input.value).trim().toUpperCase();
-  input.value = codigo;
-  solicitadasIds.clear();
-  contrapropostaOrigemId = null;
+  const codigo = (codigoInformado ?? input?.value ?? "").trim().toUpperCase();
+  if (input) input.value = codigo;
+
+  if (limparSelecao) {
+    solicitadasIds.clear();
+    contrapropostaOrigemId = null;
+  }
 
   if (!codigo) {
-    statusEl.textContent = "Digite o ID de 6 caracteres do outro jogador.";
+    if (statusEl) statusEl.textContent = "Digite o ID de 6 caracteres do outro jogador.";
     jogadorAlvo = null;
     cartasAlvo = [];
     render();
@@ -908,19 +984,19 @@ async function buscarJogadorPorId(codigoInformado = null) {
   }
 
   if (perfilAtual && codigo === perfilAtual.playerId) {
-    statusEl.textContent = "Você não pode trocar cartas com o seu próprio ID.";
+    if (statusEl) statusEl.textContent = "Você não pode trocar cartas com o seu próprio ID.";
     jogadorAlvo = null;
     cartasAlvo = [];
     render();
     return;
   }
 
-  statusEl.textContent = "Buscando jogador...";
+  if (statusEl) statusEl.textContent = "Buscando jogador...";
   const qUser = query(collection(db, "users"), where("playerId", "==", codigo));
   const snapUser = await getDocs(qUser);
 
   if (snapUser.empty) {
-    statusEl.textContent = `Nenhum jogador encontrado com o ID "${codigo}".`;
+    if (statusEl) statusEl.textContent = `Nenhum jogador encontrado com o ID "${codigo}".`;
     jogadorAlvo = null;
     cartasAlvo = [];
     render();
@@ -939,7 +1015,9 @@ async function buscarJogadorPorId(codigoInformado = null) {
     };
   });
 
-  statusEl.textContent = `Jogador: ${jogadorAlvo.nome} (ID: ${jogadorAlvo.playerId}) • ${cartasAlvo.length} carta(s)`;
+  if (statusEl) {
+    statusEl.textContent = `Jogador: ${jogadorAlvo.nome} (ID: ${jogadorAlvo.playerId}) • ${cartasAlvo.length} carta(s)`;
+  }
   render();
 }
 
@@ -956,33 +1034,230 @@ async function enviarPropostaTroca() {
   const minhasSelecionadas = minhasCartas.filter((c) => ofertadasIds.has(c.id));
   const alvoSelecionadas = cartasAlvo.filter((c) => solicitadasIds.has(c.id));
 
-  if (contrapropostaOrigemId) {
-    await updateDoc(doc(db, "trades", contrapropostaOrigemId), { status: "countered" });
+  if (minhasSelecionadas.some((c) => c.inTrade) || alvoSelecionadas.some((c) => c.inTrade)) {
+    mostrarToast("Uma ou mais cartas selecionadas já estão em outra troca.");
+    return;
   }
 
-  const novaTrocaRef = doc(collection(db, "trades"));
-  await setDoc(novaTrocaRef, {
-    id: novaTrocaRef.id,
-    fromUserId: usuarioAtual.uid,
-    fromPlayerId: perfilAtual.playerId,
-    fromUserName: perfilAtual.nome,
-    toUserId: jogadorAlvo.uid,
-    toPlayerId: jogadorAlvo.playerId,
-    toUserName: jogadorAlvo.nome,
-    offeredCardIds: minhasSelecionadas.map((c) => c.id),
-    offeredSummary: minhasSelecionadas.map((c) => `${c.personagem} #${c.print}`),
-    requestedCardIds: alvoSelecionadas.map((c) => c.id),
-    requestedSummary: alvoSelecionadas.map((c) => `${c.personagem} #${c.print}`),
-    isCounterOffer: Boolean(contrapropostaOrigemId),
-    status: "pending",
-    createdAt: serverTimestamp()
-  });
+  try {
+    await runTransaction(db, async (tx) => {
+      const offeredRefs = minhasSelecionadas.map((c) => doc(db, "cards", c.id));
+      const requestedRefs = alvoSelecionadas.map((c) => doc(db, "cards", c.id));
 
+      const offeredSnaps = await Promise.all(offeredRefs.map((ref) => tx.get(ref)));
+      const requestedSnaps = await Promise.all(requestedRefs.map((ref) => tx.get(ref)));
+
+      for (const snap of offeredSnaps) {
+        if (!snap.exists()) throw new Error("Uma das suas cartas não existe mais.");
+        const d = snap.data();
+        if (d.ownerId !== usuarioAtual.uid) throw new Error("Você não é o dono de uma carta ofertada.");
+        if (d.inTrade) throw new Error("Uma carta ofertada já está bloqueada em troca.");
+      }
+
+      for (const snap of requestedSnaps) {
+        if (!snap.exists()) throw new Error("Uma carta solicitada não existe mais.");
+        const d = snap.data();
+        if (d.ownerId !== jogadorAlvo.uid) throw new Error("O outro jogador não possui mais uma carta solicitada.");
+        if (d.inTrade) throw new Error("Uma carta solicitada já está em outra troca.");
+      }
+
+      for (const ref of offeredRefs) {
+        tx.update(ref, { inTrade: true });
+      }
+      for (const ref of requestedRefs) {
+        tx.update(ref, { inTrade: true });
+      }
+
+      if (contrapropostaOrigemId) {
+        tx.update(doc(db, "trades", contrapropostaOrigemId), { status: "countered" });
+      }
+
+      const novaTrocaRef = doc(collection(db, "trades"));
+      tx.set(novaTrocaRef, {
+        id: novaTrocaRef.id,
+        fromUserId: usuarioAtual.uid,
+        fromPlayerId: perfilAtual.playerId,
+        fromUserName: perfilAtual.nome,
+        toUserId: jogadorAlvo.uid,
+        toPlayerId: jogadorAlvo.playerId,
+        toUserName: jogadorAlvo.nome,
+        offeredCardIds: minhasSelecionadas.map((c) => c.id),
+        offeredSummary: minhasSelecionadas.map((c) => `${c.personagem} ${formatarPrint(c.print)}`),
+        requestedCardIds: alvoSelecionadas.map((c) => c.id),
+        requestedSummary: alvoSelecionadas.map((c) => `${c.personagem} ${formatarPrint(c.print)}`),
+        isCounterOffer: Boolean(contrapropostaOrigemId),
+        status: "pending",
+        createdAt: serverTimestamp()
+      });
+    });
+
+    ofertadasIds.clear();
+    solicitadasIds.clear();
+    contrapropostaOrigemId = null;
+    abaTrocas = "enviadas";
+    mostrarToast("Proposta enviada e cartas bloqueadas para troca!");
+    await carregarDadosJogo();
+  } catch (err) {
+    console.error("Erro ao enviar proposta de troca:", err);
+    mostrarToast(err?.message || "Não foi possível enviar a proposta.");
+  }
+}
+
+async function liberarCartasDeTroca(tx, trade) {
+  const todosIds = [...new Set([...(trade.offeredCardIds || []), ...(trade.requestedCardIds || [])])];
+  for (const cardId of todosIds) {
+    const ref = doc(db, "cards", cardId);
+    const snap = await tx.get(ref);
+    if (snap.exists() && snap.data().inTrade) {
+      tx.update(ref, { inTrade: false });
+    }
+  }
+}
+
+async function aceitarTroca(tradeId) {
+  if (!usuarioAtual || !perfilAtual) return;
+
+  try {
+    await runTransaction(db, async (tx) => {
+      const tradeRef = doc(db, "trades", tradeId);
+      const tradeSnap = await tx.get(tradeRef);
+      if (!tradeSnap.exists()) throw new Error("Proposta de troca não encontrada.");
+
+      const trade = tradeSnap.data();
+      if (trade.status !== "pending") throw new Error("Esta troca não está mais pendente.");
+      if (trade.toUserId !== usuarioAtual.uid) throw new Error("Apenas o destinatário pode aceitar esta troca.");
+
+      const offeredIds = trade.offeredCardIds || [];
+      const requestedIds = trade.requestedCardIds || [];
+      if (offeredIds.length === 0 || requestedIds.length === 0) {
+        throw new Error("Proposta inválida sem cartas suficientes.");
+      }
+
+      const offeredRefs = offeredIds.map((id) => doc(db, "cards", id));
+      const requestedRefs = requestedIds.map((id) => doc(db, "cards", id));
+
+      const offeredSnaps = await Promise.all(offeredRefs.map((r) => tx.get(r)));
+      const requestedSnaps = await Promise.all(requestedRefs.map((r) => tx.get(r)));
+
+      for (const snap of offeredSnaps) {
+        if (!snap.exists()) throw new Error("Uma carta ofertada não existe mais.");
+        const d = snap.data();
+        if (d.ownerId !== trade.fromUserId) {
+          throw new Error("O dono das cartas ofertadas mudou; troca cancelada.");
+        }
+      }
+
+      for (const snap of requestedSnaps) {
+        if (!snap.exists()) throw new Error("Uma carta solicitada não existe mais.");
+        const d = snap.data();
+        if (d.ownerId !== trade.toUserId) {
+          throw new Error("Você não possui mais uma das cartas solicitadas.");
+        }
+      }
+
+      const fromUserRef = doc(db, "users", trade.fromUserId);
+      const toUserRef = doc(db, "users", trade.toUserId);
+      const [fromUserSnap, toUserSnap] = await Promise.all([tx.get(fromUserRef), tx.get(toUserRef)]);
+
+      // Transfere posse das cartas ofertadas (from -> to) e solicitadas (to -> from)
+      for (const ref of offeredRefs) {
+        tx.update(ref, {
+          ownerId: trade.toUserId,
+          inTrade: false
+        });
+      }
+      for (const ref of requestedRefs) {
+        tx.update(ref, {
+          ownerId: trade.fromUserId,
+          inTrade: false
+        });
+      }
+
+      // Remove cartas transferidas dos slots de time de cada jogador, se estiverem escaladas
+      if (fromUserSnap.exists()) {
+        const slotsFrom = obterTimeSlots(fromUserSnap.data());
+        const setRecebidas = new Set(requestedIds);
+        const setOfertadas = new Set(offeredIds);
+        let mudouFrom = false;
+        for (const def of SLOTS_TIME_DEF) {
+          if (slotsFrom[def.key] && (setOfertadas.has(slotsFrom[def.key]) || setRecebidas.has(slotsFrom[def.key]))) {
+            slotsFrom[def.key] = null;
+            mudouFrom = true;
+          }
+        }
+        if (mudouFrom) tx.update(fromUserRef, { timeSlots: slotsFrom });
+      }
+
+      if (toUserSnap.exists()) {
+        const slotsTo = obterTimeSlots(toUserSnap.data());
+        const setOfertadas = new Set(offeredIds);
+        const setRecebidas = new Set(requestedIds);
+        let mudouTo = false;
+        for (const def of SLOTS_TIME_DEF) {
+          if (slotsTo[def.key] && (setRecebidas.has(slotsTo[def.key]) || setOfertadas.has(slotsTo[def.key]))) {
+            slotsTo[def.key] = null;
+            mudouTo = true;
+          }
+        }
+        if (mudouTo) tx.update(toUserRef, { timeSlots: slotsTo });
+      }
+
+      tx.update(tradeRef, {
+        status: "accepted",
+        resolvedAt: serverTimestamp()
+      });
+    });
+
+    mostrarToast("Troca concluída com sucesso!");
+    await carregarDadosJogo();
+  } catch (err) {
+    console.error("Erro ao aceitar troca:", err);
+    mostrarToast(err?.message || "Não foi possível concluir a troca.");
+  }
+}
+
+async function recusarOuCancelarTroca(tradeId, novoStatus) {
+  if (!usuarioAtual) return;
+
+  try {
+    await runTransaction(db, async (tx) => {
+      const tradeRef = doc(db, "trades", tradeId);
+      const tradeSnap = await tx.get(tradeRef);
+      if (!tradeSnap.exists()) throw new Error("Troca não encontrada.");
+
+      const trade = tradeSnap.data();
+      if (trade.status !== "pending") throw new Error("Esta troca já foi encerrada.");
+
+      if (novoStatus === "rejected" && trade.toUserId !== usuarioAtual.uid) {
+        throw new Error("Apenas o destinatário pode recusar a proposta.");
+      }
+      if (novoStatus === "cancelled" && trade.fromUserId !== usuarioAtual.uid) {
+        throw new Error("Apenas quem enviou pode cancelar a proposta.");
+      }
+
+      await liberarCartasDeTroca(tx, trade);
+      tx.update(tradeRef, {
+        status: novoStatus,
+        resolvedAt: serverTimestamp()
+      });
+    });
+
+    mostrarToast(novoStatus === "rejected" ? "Proposta recusada." : "Proposta cancelada.");
+    await carregarDadosJogo();
+  } catch (err) {
+    console.error("Erro ao atualizar troca:", err);
+    mostrarToast(err?.message || "Erro ao atualizar proposta.");
+  }
+}
+
+async function prepararContraproposta(trade) {
+  if (!trade) return;
+  contrapropostaOrigemId = trade.id;
   ofertadasIds.clear();
   solicitadasIds.clear();
-  contrapropostaOrigemId = null;
-  mostrarToast("Proposta de troca enviada!");
-  await carregarDadosJogo();
+  abaTrocas = "proposta";
+  await buscarJogadorPorId(trade.fromPlayerId, false);
+  mostrarToast(`Montando contraproposta para ${trade.fromUserName}.`);
 }
 
 function renderBlocoTime(slots) {
@@ -1130,11 +1405,13 @@ function renderNav(rota) {
   const nav = document.getElementById("nav");
   if (!nav) return;
 
+  const pendentesRecebidas = trocasRecebidas.filter((t) => t.status === "pending").length;
+
   const itens = [
     { id: "inicio", label: "Início" },
     { id: "pacotes", label: "Pacotes" },
     { id: "colecao", label: "Coleção", badge: minhasCartas.length },
-    { id: "trocas", label: "Trocas" }
+    { id: "trocas", label: "Trocas", badge: pendentesRecebidas > 0 ? pendentesRecebidas : null }
   ];
 
   nav.innerHTML = itens
@@ -1167,6 +1444,7 @@ function renderInicio(app) {
           <div class="row">
             <a class="btn" href="#pacotes" style="text-decoration:none">Abrir Pacotes</a>
             <a class="btn y" href="#trocas" style="text-decoration:none">Trocar Cartas</a>
+            ${criarBotaoDiscordHtml()}
           </div>
         </div>
         <div class="fx">
@@ -1209,6 +1487,7 @@ function renderInicio(app) {
     </div>
   `;
 
+  vincularEventosDiscord(app);
   document.getElementById("btn-coletar-time")?.addEventListener("click", coletarRyousTime);
   document.getElementById("btn-cancelar-slot")?.addEventListener("click", () => {
     slotAtivoSelecao = null;
@@ -1329,6 +1608,7 @@ function renderColecao(app) {
                   <div style="position:relative">
                     ${criarCardHtml(c)}
                     ${idsNoTime.has(c.id) ? `<span class="qd">NO TIME</span>` : ""}
+                    ${c.inTrade ? `<span class="qd" style="top:auto;bottom:8px">EM TROCA</span>` : ""}
                   </div>
                 `
                 )
@@ -1362,45 +1642,151 @@ function renderColecao(app) {
   `;
 }
 
+function traduzirStatusTroca(status) {
+  if (status === "pending") return "Pendente";
+  if (status === "accepted") return "Aceita";
+  if (status === "rejected") return "Recusada";
+  if (status === "cancelled") return "Cancelada";
+  if (status === "countered") return "Contraproposta enviada";
+  return status || "Desconhecido";
+}
+
+function renderListaTrocas(lista, tipo) {
+  if (!lista || lista.length === 0) {
+    return `<p class="sub">Nenhuma proposta ${tipo === "recebidas" ? "recebida" : "enviada"} até o momento.</p>`;
+  }
+
+  return lista
+    .map((t) => {
+      const ofertado = (t.offeredSummary || []).join(", ") || "—";
+      const solicitado = (t.requestedSummary || []).join(", ") || "—";
+      const isPending = t.status === "pending";
+
+      let botoes = "";
+      if (isPending && tipo === "recebidas") {
+        botoes = `
+          <div class="row" style="gap:8px;margin-top:10px">
+            <button type="button" class="btn y" data-aceitar-troca="${t.id}">Aceitar Troca</button>
+            <button type="button" class="btn" data-recusar-troca="${t.id}">Recusar</button>
+            <button type="button" class="btn w" data-contraproposta-troca="${t.id}">Contrapropor</button>
+          </div>
+        `;
+      } else if (isPending && tipo === "enviadas") {
+        botoes = `
+          <div class="row" style="gap:8px;margin-top:10px">
+            <button type="button" class="btn" data-cancelar-troca="${t.id}">Cancelar Proposta</button>
+          </div>
+        `;
+      }
+
+      return `
+        <div class="panel s" style="margin-bottom:12px">
+          <div class="row" style="margin-bottom:6px">
+            <b>${tipo === "recebidas" ? `De: ${t.fromUserName} (ID: ${t.fromPlayerId})` : `Para: ${t.toUserName} (ID: ${t.toPlayerId})`}</b>
+            <span class="sp"></span>
+            <span class="tag">${traduzirStatusTroca(t.status)}</span>
+          </div>
+          <p class="sub" style="margin-bottom:4px"><b>Oferece (${t.fromUserName}):</b> ${ofertado}</p>
+          <p class="sub" style="margin-bottom:4px"><b>Solicita (${t.toUserName}):</b> ${solicitado}</p>
+          ${botoes}
+        </div>
+      `;
+    })
+    .join("");
+}
+
 function renderTrocas(app) {
+  const pendentesRecebidas = trocasRecebidas.filter((t) => t.status === "pending").length;
+
   app.innerHTML = `
     <h1>Trocas por ID</h1>
-    <p class="sub">Busque um jogador pelo ID de 6 caracteres e monte uma proposta de troca direta.</p>
+    <p class="sub">Busque um jogador pelo ID de 6 caracteres, envie propostas ou responda às trocas recebidas.</p>
     <div class="tabs">
-      <button type="button" class="${abaTrocas === "recebidas" ? "on" : ""}" id="tab-recebidas">Nova Proposta</button>
+      <button type="button" class="${abaTrocas === "proposta" ? "on" : ""}" id="tab-proposta">Nova Proposta</button>
+      <button type="button" class="${abaTrocas === "recebidas" ? "on" : ""}" id="tab-recebidas">
+        Recebidas ${pendentesRecebidas > 0 ? `(${pendentesRecebidas})` : ""}
+      </button>
+      <button type="button" class="${abaTrocas === "enviadas" ? "on" : ""}" id="tab-enviadas">
+        Enviadas (${trocasEnviadas.length})
+      </button>
     </div>
-    <div class="panel">
-      <div class="row" style="margin-bottom:12px">
-        <input id="input-id-alvo" class="txt" type="text" maxlength="6" placeholder="Ex: A7K9M2" style="max-width:220px" value="${jogadorAlvo?.playerId || ""}">
-        <button type="button" class="btn y" id="btn-buscar-id">Buscar Jogador</button>
-      </div>
-      <p id="status-busca-jogador" class="sub" style="margin-bottom:12px">
-        ${jogadorAlvo ? `Jogador: ${jogadorAlvo.nome} (ID: ${jogadorAlvo.playerId}) • ${cartasAlvo.length} carta(s)` : "Digite o ID de 6 caracteres do outro jogador."}
-      </p>
 
-      <div class="swap">
-        <div class="side">
-          <h3>Suas Cartas (${ofertadasIds.size} selecionada(s))</h3>
-          <div class="cards">
-            ${minhasCartas
-              .map((c) => criarCardHtml(c, ofertadasIds.has(c.id) ? "sel" : ""))
-              .join("")}
-          </div>
-        </div>
-        <div class="vs">⇄</div>
-        <div class="side">
-          <h3>Cartas de ${jogadorAlvo?.nome || "Alvo"} (${solicitadasIds.size} selecionada(s))</h3>
-          <div class="cards">
-            ${cartasAlvo
-              .map((c) => criarCardHtml(c, solicitadasIds.has(c.id) ? "sel" : ""))
-              .join("")}
-          </div>
-        </div>
-      </div>
+    ${
+      abaTrocas === "recebidas"
+        ? `<div class="panel">${renderListaTrocas(trocasRecebidas, "recebidas")}</div>`
+        : abaTrocas === "enviadas"
+        ? `<div class="panel">${renderListaTrocas(trocasEnviadas, "enviadas")}</div>`
+        : `
+          <div class="panel">
+            ${
+              contrapropostaOrigemId
+                ? `<p class="sub" style="color:var(--pink);font-weight:800;margin-bottom:10px">Modo contraproposta ativo — ao enviar, a proposta anterior será marcada como contraproposta.</p>`
+                : ""
+            }
+            <div class="row" style="margin-bottom:12px">
+              <input id="input-id-alvo" class="txt" type="text" maxlength="6" placeholder="Ex: A7K9M2" style="max-width:220px" value="${jogadorAlvo?.playerId || ""}">
+              <button type="button" class="btn y" id="btn-buscar-id">Buscar Jogador</button>
+            </div>
+            <p id="status-busca-jogador" class="sub" style="margin-bottom:12px">
+              ${jogadorAlvo ? `Jogador: ${jogadorAlvo.nome} (ID: ${jogadorAlvo.playerId}) • ${cartasAlvo.length} carta(s)` : "Digite o ID de 6 caracteres do outro jogador."}
+            </p>
 
-      <button type="button" class="btn" id="btn-enviar-troca">Enviar Proposta de Troca</button>
-    </div>
+            <div class="swap">
+              <div class="side">
+                <h3>Suas Cartas (${ofertadasIds.size} selecionada(s))</h3>
+                <div class="cards">
+                  ${minhasCartas
+                    .map((c) => {
+                      const bloqueada = Boolean(c.inTrade);
+                      const sel = ofertadasIds.has(c.id);
+                      return `
+                        <div style="position:relative">
+                          ${criarCardHtml(c, `${sel ? "sel" : ""} ${bloqueada ? "lock" : ""}`.trim())}
+                          ${bloqueada ? `<span class="qd">EM TROCA</span>` : ""}
+                        </div>
+                      `;
+                    })
+                    .join("")}
+                </div>
+              </div>
+              <div class="vs">⇄</div>
+              <div class="side">
+                <h3>Cartas de ${jogadorAlvo?.nome || "Alvo"} (${solicitadasIds.size} selecionada(s))</h3>
+                <div class="cards">
+                  ${cartasAlvo
+                    .map((c) => {
+                      const bloqueada = Boolean(c.inTrade);
+                      const sel = solicitadasIds.has(c.id);
+                      return `
+                        <div style="position:relative">
+                          ${criarCardHtml(c, `${sel ? "sel" : ""} ${bloqueada ? "lock" : ""}`.trim())}
+                          ${bloqueada ? `<span class="qd">EM TROCA</span>` : ""}
+                        </div>
+                      `;
+                    })
+                    .join("")}
+                </div>
+              </div>
+            </div>
+
+            <button type="button" class="btn" id="btn-enviar-troca">Enviar Proposta de Troca</button>
+          </div>
+        `
+    }
   `;
+
+  document.getElementById("tab-proposta")?.addEventListener("click", () => {
+    abaTrocas = "proposta";
+    render();
+  });
+  document.getElementById("tab-recebidas")?.addEventListener("click", () => {
+    abaTrocas = "recebidas";
+    render();
+  });
+  document.getElementById("tab-enviadas")?.addEventListener("click", () => {
+    abaTrocas = "enviadas";
+    render();
+  });
 
   document.getElementById("btn-buscar-id")?.addEventListener("click", () => buscarJogadorPorId());
   document.getElementById("btn-enviar-troca")?.addEventListener("click", enviarPropostaTroca);
@@ -1409,6 +1795,11 @@ function renderTrocas(app) {
     el.addEventListener("click", () => {
       const id = el.getAttribute("data-card-id");
       if (!id) return;
+      const carta = minhasCartas.find((c) => c.id === id);
+      if (carta?.inTrade) {
+        mostrarToast("Essa carta já está em uma troca.");
+        return;
+      }
       if (ofertadasIds.has(id)) ofertadasIds.delete(id);
       else ofertadasIds.add(id);
       render();
@@ -1419,9 +1810,34 @@ function renderTrocas(app) {
     el.addEventListener("click", () => {
       const id = el.getAttribute("data-card-id");
       if (!id) return;
+      const carta = cartasAlvo.find((c) => c.id === id);
+      if (carta?.inTrade) {
+        mostrarToast("Essa carta já está em uma troca.");
+        return;
+      }
       if (solicitadasIds.has(id)) solicitadasIds.delete(id);
       else solicitadasIds.add(id);
       render();
+    });
+  });
+
+  app.querySelectorAll("[data-aceitar-troca]").forEach((btn) => {
+    btn.addEventListener("click", () => aceitarTroca(btn.getAttribute("data-aceitar-troca")));
+  });
+
+  app.querySelectorAll("[data-recusar-troca]").forEach((btn) => {
+    btn.addEventListener("click", () => recusarOuCancelarTroca(btn.getAttribute("data-recusar-troca"), "rejected"));
+  });
+
+  app.querySelectorAll("[data-cancelar-troca]").forEach((btn) => {
+    btn.addEventListener("click", () => recusarOuCancelarTroca(btn.getAttribute("data-cancelar-troca"), "cancelled"));
+  });
+
+  app.querySelectorAll("[data-contraproposta-troca]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const id = btn.getAttribute("data-contraproposta-troca");
+      const trade = trocasRecebidas.find((t) => t.id === id);
+      prepararContraproposta(trade);
     });
   });
 }
@@ -1437,6 +1853,7 @@ function render() {
     topo?.classList.add("oculto");
     app?.classList.add("oculto");
     telaAuth?.classList.remove("oculto");
+    vincularEventosDiscord(telaAuth || document);
     return;
   }
 
@@ -1607,6 +2024,8 @@ onAuthStateChanged(auth, async (user) => {
       minhasCartas = [];
       jogadorAlvo = null;
       cartasAlvo = [];
+      trocasRecebidas = [];
+      trocasEnviadas = [];
       ofertadasIds.clear();
       solicitadasIds.clear();
       contrapropostaOrigemId = null;
