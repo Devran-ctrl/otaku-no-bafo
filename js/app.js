@@ -129,14 +129,181 @@ function criarBotaoDiscordHtml(extraStyle = "") {
   `;
 }
 
+function normalizarUsuarioDiscord(valor = "") {
+  return String(valor || "")
+    .trim()
+    .replace(/^@+/, "")
+    .replace(/\s+/g, "");
+}
+
+function obterDiscordVinculadoAtual() {
+  return String(perfilAtual?.discordUsername || perfilAtual?.discordId || "").trim();
+}
+
+async function vincularContaDiscordNoSite() {
+  if (!usuarioAtual || !perfilAtual) return;
+
+  const jaVinculado = obterDiscordVinculadoAtual();
+  if (jaVinculado) {
+    mostrarToast(`Sua conta já está vinculada ao Discord (${jaVinculado}) e não pode ser alterada.`);
+    return;
+  }
+
+  const input = document.getElementById("input-discord-usuario");
+  const bruto = normalizarUsuarioDiscord(input?.value || "");
+  if (!bruto || bruto.length < 2 || bruto.length > 37) {
+    mostrarToast("Informe um usuário ou ID válido do Discord (ex.: Devran_11).");
+    return;
+  }
+
+  const lower = bruto.toLowerCase();
+  const ehIdNumerico = /^\d{17,20}$/.test(bruto);
+
+  const btn = document.getElementById("btn-confirmar-vinculo-discord");
+  if (btn) btn.disabled = true;
+
+  try {
+    const snapPorLower = await getDocs(
+      query(collection(db, "users"), where("discordUsernameLower", "==", lower))
+    );
+    const emUsoPorOutro = snapPorLower.docs.some((d) => d.id !== usuarioAtual.uid);
+    if (emUsoPorOutro) {
+      mostrarToast("Esse usuário do Discord já está vinculado a outra conta do jogo.");
+      return;
+    }
+
+    if (ehIdNumerico) {
+      const snapPorId = await getDocs(
+        query(collection(db, "users"), where("discordId", "==", bruto))
+      );
+      if (snapPorId.docs.some((d) => d.id !== usuarioAtual.uid)) {
+        mostrarToast("Esse ID do Discord já está vinculado a outra conta do jogo.");
+        return;
+      }
+    }
+
+    const agora = Date.now();
+    const updates = {
+      discordUsername: bruto,
+      discordUsernameLower: lower,
+      discordVinculadoEm: agora
+    };
+    if (ehIdNumerico) {
+      updates.discordId = bruto;
+    }
+
+    await runTransaction(db, async (tx) => {
+      const userRef = doc(db, "users", usuarioAtual.uid);
+      const snap = await tx.get(userRef);
+      if (!snap.exists()) throw new Error("Perfil do jogador não encontrado.");
+      const dados = snap.data() || {};
+      if (dados.discordUsername || dados.discordId) {
+        throw new Error("Sua conta já possui um Discord vinculado e não pode ser alterada.");
+      }
+      tx.update(userRef, updates);
+    });
+
+    Object.assign(perfilAtual, updates);
+    mostrarToast(`Discord (${bruto}) vinculado com sucesso! Agora você pode usar !buy e !drop no Discord.`);
+    render();
+  } catch (err) {
+    console.error("Erro ao vincular Discord:", err);
+    mostrarToast(err?.message || "Não foi possível vincular sua conta do Discord.");
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+function renderPainelVinculoDiscord() {
+  const vinculado = obterDiscordVinculadoAtual();
+  const qtdClassicos = Math.max(0, Number(perfilAtual?.pacotesClassicos || 0));
+  const qtdPremiuns = Math.max(0, Number(perfilAtual?.pacotesPremiuns || 0));
+
+  return `
+    <div class="panel" id="painel-vinculo-discord" style="border-color:#5865F2">
+      <div class="row" style="margin-bottom:8px;flex-wrap:wrap;gap:8px">
+        <h2 style="font-size:20px;margin:0">🔗 Vincular Conta do Discord</h2>
+        <span class="sp"></span>
+        ${
+          vinculado
+            ? `<span class="tag" style="background:#5865F2;color:#fff">Vinculado: ${vinculado}</span>`
+            : `<span class="tag">Vínculo único por conta</span>`
+        }
+      </div>
+
+      ${
+        vinculado
+          ? `
+            <p class="sub" style="margin-bottom:8px">
+              Sua conta do jogo está vinculada permanentemente ao Discord <b>${vinculado}</b>.
+              No servidor do Discord, você pode usar <b>!buy classico</b>, <b>!buy premium</b> e <b>!drop</b> para abrir pacotes sincronizados com sua conta.
+            </p>
+            <div class="row" style="gap:10px;flex-wrap:wrap">
+              <span class="readonly-badge">📦 Pacotes Clássicos em estoque: <b>${qtdClassicos}</b></span>
+              <span class="readonly-badge">👑 Pacotes Premium em estoque: <b>${qtdPremiuns}</b></span>
+            </div>
+          `
+          : `
+            <p class="sub" style="margin-bottom:10px">
+              Cole seu usuário ou ID do Discord (ex.: <b>Devran_11</b>) para conectar ao bot do servidor.
+              <b>Atenção:</b> a vinculação só pode ser feita <b>uma única vez</b> nesta conta.
+            </p>
+            <div class="row" style="gap:8px;flex-wrap:wrap">
+              <input
+                id="input-discord-usuario"
+                class="txt"
+                type="text"
+                maxlength="37"
+                placeholder="Ex: Devran_11"
+                style="max-width:260px"
+              >
+              <button
+                type="button"
+                class="btn"
+                id="btn-confirmar-vinculo-discord"
+                style="background:#5865F2;color:#ffffff"
+              >
+                Vincular Discord
+              </button>
+            </div>
+          `
+      }
+    </div>
+  `;
+}
+
 function vincularEventosDiscord(container = document) {
   container.querySelectorAll(".btn-discord-convite").forEach((btn) => {
     if (btn.dataset.discordBound === "1") return;
     btn.dataset.discordBound = "1";
     btn.addEventListener("click", () => {
-      mostrarToast("Comunidade Discord em breve! Fique ligado nas novidades.");
+      const painel = document.getElementById("painel-vinculo-discord");
+      if (painel) {
+        painel.scrollIntoView({ behavior: "smooth", block: "center" });
+        const inp = document.getElementById("input-discord-usuario");
+        if (inp) inp.focus();
+      } else {
+        mostrarToast("Entre na sua conta para vincular seu usuário do Discord.");
+      }
     });
   });
+
+  const btnConfirmar = container.querySelector("#btn-confirmar-vinculo-discord");
+  if (btnConfirmar && btnConfirmar.dataset.bound !== "1") {
+    btnConfirmar.dataset.bound = "1";
+    btnConfirmar.addEventListener("click", vincularContaDiscordNoSite);
+  }
+
+  const inputDiscord = container.querySelector("#input-discord-usuario");
+  if (inputDiscord && inputDiscord.dataset.bound !== "1") {
+    inputDiscord.dataset.bound = "1";
+    inputDiscord.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        vincularContaDiscordNoSite();
+      }
+    });
+  }
 }
 
 function normalizarClasse(classe, characterId = "") {
@@ -888,6 +1055,12 @@ async function garantirPerfilUsuario(user, nomeInformado = "", snapExistente = n
       timeSlots: criarTimeSlotsVazio(),
       ultimaColetaVitrine: agora,
       ultimoResgateGratis: 0,
+      pacotesClassicos: 0,
+      pacotesPremiuns: 0,
+      discordUsername: "",
+      discordUsernameLower: "",
+      discordId: "",
+      discordVinculadoEm: 0,
       criadoEm: agora
     };
 
@@ -916,6 +1089,18 @@ async function garantirPerfilUsuario(user, nomeInformado = "", snapExistente = n
   }
   if (!dados.ultimaColetaVitrine) {
     updates.ultimaColetaVitrine = dados.criadoEm || Date.now();
+  }
+  if (typeof dados.pacotesClassicos !== "number") {
+    updates.pacotesClassicos = 0;
+  }
+  if (typeof dados.pacotesPremiuns !== "number") {
+    updates.pacotesPremiuns = 0;
+  }
+  if (typeof dados.discordUsername !== "string") {
+    updates.discordUsername = "";
+  }
+  if (typeof dados.discordUsernameLower !== "string") {
+    updates.discordUsernameLower = dados.discordUsername ? String(dados.discordUsername).trim().toLowerCase() : "";
   }
 
   if (Object.keys(updates).length > 0) {
@@ -1182,13 +1367,22 @@ function abrirModalRevelacao(cartasCriadas) {
   });
 }
 
-async function abrirPacoteFirestore(tipoPacote, quantidade, custo) {
+async function abrirPacoteFirestore(tipoPacote, quantidade, custo, usarEstoqueComprado = false) {
   if (!usuarioAtual || !perfilAtual) return;
 
   const semLimite = ehContaSemLimite();
   const saldoAntes = perfilAtual.pontos || 0;
 
-  if (custo > 0 && saldoAntes < custo) {
+  const campoEstoque =
+    tipoPacote === "classico"
+      ? "pacotesClassicos"
+      : tipoPacote === "premium"
+      ? "pacotesPremiuns"
+      : "";
+  const estoqueAntes = campoEstoque ? Math.max(0, Number(perfilAtual[campoEstoque] || 0)) : 0;
+  const consumindoEstoque = Boolean(usarEstoqueComprado && campoEstoque && estoqueAntes > 0);
+
+  if (!consumindoEstoque && custo > 0 && saldoAntes < custo) {
     if (!semLimite) {
       mostrarToast("Ryous insuficientes para este pacote.");
       return;
@@ -1231,8 +1425,15 @@ async function abrirPacoteFirestore(tipoPacote, quantidade, custo) {
   });
 
   const agoraMs = Date.now();
-  const novoSaldo = custo > 0 ? Math.max(0, (perfilAtual.pontos || 0) - custo) : perfilAtual.pontos || 0;
-  if (custo > 0) perfilAtual.pontos = novoSaldo;
+  const novoSaldo =
+    !consumindoEstoque && custo > 0
+      ? Math.max(0, (perfilAtual.pontos || 0) - custo)
+      : perfilAtual.pontos || 0;
+  if (consumindoEstoque && campoEstoque) {
+    perfilAtual[campoEstoque] = Math.max(0, estoqueAntes - 1);
+  } else if (custo > 0) {
+    perfilAtual.pontos = novoSaldo;
+  }
   if (tipoPacote === "gratis" && !semLimite) perfilAtual.ultimoResgateGratis = agoraMs;
 
   const cartasParaEstado = cartasCriadas.map(({ _docRef, _ordem, ...c }) => c);
@@ -1264,7 +1465,10 @@ async function abrirPacoteFirestore(tipoPacote, quantidade, custo) {
 
       const dadosUser = userSnap.data() || {};
       const updates = {};
-      if (custo > 0) {
+      if (consumindoEstoque && campoEstoque) {
+        const estoqueServidor = Math.max(0, Number(dadosUser[campoEstoque] ?? estoqueAntes));
+        updates[campoEstoque] = Math.max(0, estoqueServidor - 1);
+      } else if (custo > 0) {
         const saldoAtualServidor = Number(dadosUser.pontos ?? saldoAntes);
         updates.pontos = Math.max(0, saldoAtualServidor - custo);
       }
@@ -2809,6 +3013,8 @@ function renderInicio(app) {
         </div>
       </div>
 
+      ${renderPainelVinculoDiscord()}
+
       <div class="panel c" id="bloco-time-container">
         <div class="row">
           <div>
@@ -2890,6 +3096,8 @@ function renderPacotes(app) {
   const gratisPronto = semLimite || decorridoGratis >= TRINTA_MINUTOS_MS;
   const restanteGratis = Math.max(0, TRINTA_MINUTOS_MS - decorridoGratis);
   const saldo = perfilAtual?.pontos || 0;
+  const estoqueClassico = Math.max(0, Number(perfilAtual?.pacotesClassicos || 0));
+  const estoquePremium = Math.max(0, Number(perfilAtual?.pacotesPremiuns || 0));
 
   app.innerHTML = `
     <h1>Pacotes</h1>
@@ -2910,9 +3118,9 @@ function renderPacotes(app) {
         <div class="pack">
           <div class="pk" style="--a:#ff4f8b;--b:#8b5cf6">✦</div>
           <h3>Pacote Clássico</h3>
-          <p class="sub">3 cartas • 1★ (70%) • 2★ (23%) • 3★ (7%)<br>Custo: <b>${PRECO_PACOTE_CLASSICO} Ryous</b></p>
-          <button type="button" class="btn" id="btn-pacote-classico" ${semLimite || saldo >= PRECO_PACOTE_CLASSICO ? "" : "disabled"}>
-            Comprar (${PRECO_PACOTE_CLASSICO} Ryous)
+          <p class="sub">3 cartas • 1★ (70%) • 2★ (23%) • 3★ (7%)<br>Custo: <b>${PRECO_PACOTE_CLASSICO} Ryous</b>${estoqueClassico > 0 ? ` • Em estoque: <b>${estoqueClassico}</b>` : ""}</p>
+          <button type="button" class="btn" id="btn-pacote-classico" ${estoqueClassico > 0 || semLimite || saldo >= PRECO_PACOTE_CLASSICO ? "" : "disabled"}>
+            ${estoqueClassico > 0 ? `Abrir do Estoque (${estoqueClassico})` : `Comprar (${PRECO_PACOTE_CLASSICO} Ryous)`}
           </button>
         </div>
       </div>
@@ -2921,9 +3129,9 @@ function renderPacotes(app) {
         <div class="pack">
           <div class="pk" style="--a:#ffd23f;--b:#f97316">♛</div>
           <h3>Pacote Premium</h3>
-          <p class="sub">3 cartas • 1★ (45%) • 2★ (38%) • 3★ (17%)<br>Custo: <b>${PRECO_PACOTE_PREMIUM} Ryous</b></p>
-          <button type="button" class="btn y" id="btn-pacote-premium" ${semLimite || saldo >= PRECO_PACOTE_PREMIUM ? "" : "disabled"}>
-            Comprar (${PRECO_PACOTE_PREMIUM} Ryous)
+          <p class="sub">3 cartas • 1★ (45%) • 2★ (38%) • 3★ (17%)<br>Custo: <b>${PRECO_PACOTE_PREMIUM} Ryous</b>${estoquePremium > 0 ? ` • Em estoque: <b>${estoquePremium}</b>` : ""}</p>
+          <button type="button" class="btn y" id="btn-pacote-premium" ${estoquePremium > 0 || semLimite || saldo >= PRECO_PACOTE_PREMIUM ? "" : "disabled"}>
+            ${estoquePremium > 0 ? `Abrir do Estoque (${estoquePremium})` : `Comprar (${PRECO_PACOTE_PREMIUM} Ryous)`}
           </button>
         </div>
       </div>
@@ -2931,13 +3139,13 @@ function renderPacotes(app) {
   `;
 
   document.getElementById("btn-pacote-gratis")?.addEventListener("click", () => {
-    abrirPacoteFirestore("gratis", 3, 0);
+    abrirPacoteFirestore("gratis", 3, 0, false);
   });
   document.getElementById("btn-pacote-classico")?.addEventListener("click", () => {
-    abrirPacoteFirestore("classico", 3, PRECO_PACOTE_CLASSICO);
+    abrirPacoteFirestore("classico", 3, PRECO_PACOTE_CLASSICO, estoqueClassico > 0);
   });
   document.getElementById("btn-pacote-premium")?.addEventListener("click", () => {
-    abrirPacoteFirestore("premium", 3, PRECO_PACOTE_PREMIUM);
+    abrirPacoteFirestore("premium", 3, PRECO_PACOTE_PREMIUM, estoquePremium > 0);
   });
 }
 
