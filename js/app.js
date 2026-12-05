@@ -15,7 +15,8 @@ import {
   query,
   where,
   runTransaction,
-  serverTimestamp
+  serverTimestamp,
+  onSnapshot
 } from "https://www.gstatic.com/firebasejs/11.6.0/firebase-firestore.js";
 
 const UMA_HORA_MS = 60 * 60 * 1000;
@@ -486,6 +487,69 @@ let ultimaAtualizacaoDuelos = 0;
 let dueloAtivoEmVisualizacao = null;
 let ultimoResultadoDuelo = null;
 let duelandoEmAndamento = false;
+let unsubPerfilTempoReal = null;
+let unsubCartasTempoReal = null;
+let abrindoPacoteEmAndamento = false;
+
+function pararListenersTempoReal() {
+  if (typeof unsubPerfilTempoReal === "function") {
+    try {
+      unsubPerfilTempoReal();
+    } catch (_) {}
+  }
+  unsubPerfilTempoReal = null;
+
+  if (typeof unsubCartasTempoReal === "function") {
+    try {
+      unsubCartasTempoReal();
+    } catch (_) {}
+  }
+  unsubCartasTempoReal = null;
+}
+
+function iniciarListenersTempoReal(uid) {
+  pararListenersTempoReal();
+  if (!uid) return;
+
+  const userRef = doc(db, "users", uid);
+  unsubPerfilTempoReal = onSnapshot(
+    userRef,
+    (snap) => {
+      if (!snap.exists() || !usuarioAtual || usuarioAtual.uid !== uid) return;
+      const dados = snap.data() || {};
+      if (!perfilAtual) {
+        perfilAtual = { uid, ...dados };
+      } else {
+        Object.assign(perfilAtual, dados);
+      }
+      render();
+    },
+    (err) => {
+      console.warn("Erro no listener em tempo real do perfil:", err);
+    }
+  );
+
+  const qCartas = query(collection(db, "cards"), where("ownerId", "==", uid));
+  unsubCartasTempoReal = onSnapshot(
+    qCartas,
+    (snap) => {
+      if (!usuarioAtual || usuarioAtual.uid !== uid) return;
+      minhasCartas = snap.docs.map((d) => {
+        const data = d.data();
+        return {
+          id: d.id,
+          ...data,
+          classe: normalizarClasse(data.classe, data.characterId)
+        };
+      });
+      sincronizarCachePrintsComCartas(minhasCartas);
+      render();
+    },
+    (err) => {
+      console.warn("Erro no listener em tempo real das cartas:", err);
+    }
+  );
+}
 
 const ultimoPrintCache = new Map();
 const fallbackImagemCache = new Map();
@@ -1368,124 +1432,153 @@ function abrirModalRevelacao(cartasCriadas) {
 }
 
 async function abrirPacoteFirestore(tipoPacote, quantidade, custo, usarEstoqueComprado = false) {
-  if (!usuarioAtual || !perfilAtual) return;
+  if (!usuarioAtual || !perfilAtual || abrindoPacoteEmAndamento) return;
 
-  const semLimite = ehContaSemLimite();
-  const saldoAntes = perfilAtual.pontos || 0;
+  abrindoPacoteEmAndamento = true;
+  try {
+    const semLimite = ehContaSemLimite();
 
-  const campoEstoque =
-    tipoPacote === "classico"
-      ? "pacotesClassicos"
-      : tipoPacote === "premium"
-      ? "pacotesPremiuns"
-      : "";
-  const estoqueAntes = campoEstoque ? Math.max(0, Number(perfilAtual[campoEstoque] || 0)) : 0;
-  const consumindoEstoque = Boolean(usarEstoqueComprado && campoEstoque && estoqueAntes > 0);
+    const campoEstoque =
+      tipoPacote === "classico"
+        ? "pacotesClassicos"
+        : tipoPacote === "premium"
+        ? "pacotesPremiuns"
+        : "";
+    const estoqueLocal = campoEstoque ? Math.max(0, Number(perfilAtual[campoEstoque] || 0)) : 0;
+    const saldoLocal = Math.max(0, Number(perfilAtual.pontos || 0));
 
-  if (!consumindoEstoque && custo > 0 && saldoAntes < custo) {
-    if (!semLimite) {
+    if (!usarEstoqueComprado && custo > 0 && saldoLocal < custo && !semLimite) {
       mostrarToast("Ryous insuficientes para este pacote.");
       return;
     }
-    perfilAtual.pontos = Math.max(600, custo + 300);
-  }
 
-  if (!Array.isArray(CATALOGO) || CATALOGO.length === 0) {
-    await carregarCatalogoAmplo();
-  }
+    if (!Array.isArray(CATALOGO) || CATALOGO.length === 0) {
+      await carregarCatalogoAmplo();
+    }
 
-  const baseSorteados = sortearCartasPacote(tipoPacote, quantidade);
+    const baseSorteados = sortearCartasPacote(tipoPacote, quantidade);
+    const agoraMs = Date.now();
+    let cartasConfirmadas = [];
+    let novoSaldoServidor = saldoLocal;
+    let novoEstoqueServidor = estoqueLocal;
+    let usouEstoqueServidor = false;
 
-  const printsLocais = new Map();
-  const cartasCriadas = baseSorteados.map(({ base, borda, classe }, idx) => {
-    const atualCache = printsLocais.has(base.id)
-      ? printsLocais.get(base.id)
-      : (ultimoPrintCache.get(base.id) ?? 0);
-    const proximoPrint = atualCache + 1;
-    printsLocais.set(base.id, proximoPrint);
-    ultimoPrintCache.set(base.id, proximoPrint);
-
-    const novaCartaRef = doc(collection(db, "cards"));
-    return {
-      id: novaCartaRef.id,
-      _docRef: novaCartaRef,
-      characterId: base.id,
-      anime: base.anime,
-      personagem: base.personagem,
-      raridade: base.raridade || "comum",
-      classe: normalizarClasse(classe, base.id),
-      imagem: base.imagem,
-      hue: base.hue || 42,
-      print: proximoPrint,
-      borda,
-      ownerId: usuarioAtual.uid,
-      inTrade: false,
-      _ordem: idx
-    };
-  });
-
-  const agoraMs = Date.now();
-  const novoSaldo =
-    !consumindoEstoque && custo > 0
-      ? Math.max(0, (perfilAtual.pontos || 0) - custo)
-      : perfilAtual.pontos || 0;
-  if (consumindoEstoque && campoEstoque) {
-    perfilAtual[campoEstoque] = Math.max(0, estoqueAntes - 1);
-  } else if (custo > 0) {
-    perfilAtual.pontos = novoSaldo;
-  }
-  if (tipoPacote === "gratis" && !semLimite) perfilAtual.ultimoResgateGratis = agoraMs;
-
-  const cartasParaEstado = cartasCriadas.map(({ _docRef, _ordem, ...c }) => c);
-  minhasCartas = [...minhasCartas, ...cartasParaEstado];
-  render();
-  abrirModalRevelacao(cartasParaEstado);
-
-  try {
     await runTransaction(db, async (tx) => {
       const userRef = doc(db, "users", usuarioAtual.uid);
       const userSnap = await tx.get(userRef);
-
-      const maiorPrintPorPersonagem = new Map();
-      for (const c of cartasCriadas) {
-        const { _docRef, _ordem, ...payload } = c;
-        tx.set(_docRef, {
-          ...payload,
-          createdAt: serverTimestamp()
-        });
-        const atualMax = maiorPrintPorPersonagem.get(c.characterId) ?? 0;
-        if ((Number(c.print) || 1) > atualMax) {
-          maiorPrintPorPersonagem.set(c.characterId, Number(c.print) || 1);
-        }
-      }
-
-      for (const [charId, ultimoPrint] of maiorPrintPorPersonagem.entries()) {
-        tx.set(doc(db, "characterPrints", charId), { ultimoPrint }, { merge: true });
+      if (!userSnap.exists()) {
+        throw new Error("Perfil do jogador não encontrado.");
       }
 
       const dadosUser = userSnap.data() || {};
-      const updates = {};
-      if (consumindoEstoque && campoEstoque) {
-        const estoqueServidor = Math.max(0, Number(dadosUser[campoEstoque] ?? estoqueAntes));
-        updates[campoEstoque] = Math.max(0, estoqueServidor - 1);
-      } else if (custo > 0) {
-        const saldoAtualServidor = Number(dadosUser.pontos ?? saldoAntes);
-        updates.pontos = Math.max(0, saldoAtualServidor - custo);
+      const saldoServidor = Math.max(0, Number(dadosUser.pontos ?? 0));
+      const estoqueServidor = campoEstoque ? Math.max(0, Number(dadosUser[campoEstoque] ?? 0)) : 0;
+
+      if (tipoPacote === "gratis" && !semLimite) {
+        const ultimoGratisServidor = Number(dadosUser.ultimoResgateGratis || 0);
+        if (agoraMs - ultimoGratisServidor < TRINTA_MINUTOS_MS) {
+          throw new Error("O pacote grátis já foi resgatado recentemente. Aguarde o tempo recarregar.");
+        }
       }
+
+      usouEstoqueServidor = Boolean(campoEstoque && estoqueServidor > 0 && (usarEstoqueComprado || saldoServidor < custo));
+
+      if (!usouEstoqueServidor && custo > 0 && saldoServidor < custo && !semLimite) {
+        throw new Error("Saldo insuficiente! Seus Ryous já foram utilizados (ex.: via Discord).");
+      }
+
+      const idsUnicos = [...new Set(baseSorteados.map((s) => s.base.id))];
+      const printSnaps = await Promise.all(
+        idsUnicos.map((charId) => tx.get(doc(db, "characterPrints", charId)))
+      );
+
+      const printAtualPorChar = new Map();
+      idsUnicos.forEach((charId, i) => {
+        const snap = printSnaps[i];
+        const ultimo = snap.exists() ? Number(snap.data()?.ultimoPrint || 0) : 0;
+        printAtualPorChar.set(charId, Math.max(ultimo, ultimoPrintCache.get(charId) ?? 0));
+      });
+
+      const criadasNaTx = baseSorteados.map(({ base, borda, classe }) => {
+        const proximoPrint = (printAtualPorChar.get(base.id) ?? 0) + 1;
+        printAtualPorChar.set(base.id, proximoPrint);
+
+        const novaCartaRef = doc(collection(db, "cards"));
+        const payload = {
+          id: novaCartaRef.id,
+          characterId: base.id,
+          anime: base.anime,
+          personagem: base.personagem,
+          raridade: base.raridade || "comum",
+          classe: normalizarClasse(classe, base.id),
+          imagem: base.imagem,
+          hue: base.hue || 42,
+          print: proximoPrint,
+          borda,
+          ownerId: usuarioAtual.uid,
+          inTrade: false
+        };
+
+        tx.set(novaCartaRef, {
+          ...payload,
+          createdAt: serverTimestamp()
+        });
+
+        return payload;
+      });
+
+      for (const [charId, ultimoPrint] of printAtualPorChar.entries()) {
+        tx.set(doc(db, "characterPrints", charId), { ultimoPrint }, { merge: true });
+      }
+
+      const updates = {};
+      if (usouEstoqueServidor && campoEstoque) {
+        novoEstoqueServidor = Math.max(0, estoqueServidor - 1);
+        updates[campoEstoque] = novoEstoqueServidor;
+        novoSaldoServidor = saldoServidor;
+      } else if (custo > 0) {
+        novoSaldoServidor = semLimite && saldoServidor < custo ? saldoServidor : Math.max(0, saldoServidor - custo);
+        updates.pontos = novoSaldoServidor;
+      }
+
       if (tipoPacote === "gratis" && !semLimite) {
         updates.ultimoResgateGratis = agoraMs;
       }
+
       if (Object.keys(updates).length > 0) {
         tx.update(userRef, updates);
       }
+
+      cartasConfirmadas = criadasNaTx;
     });
 
-    for (const c of cartasCriadas) {
-      const local = minhasCartas.find((m) => m.id === c.id);
-      if (local) local.print = c.print;
+    for (const c of cartasConfirmadas) {
+      ultimoPrintCache.set(c.characterId, c.print);
     }
+
+    if (usouEstoqueServidor && campoEstoque) {
+      perfilAtual[campoEstoque] = novoEstoqueServidor;
+    } else if (custo > 0) {
+      perfilAtual.pontos = novoSaldoServidor;
+    }
+    if (tipoPacote === "gratis" && !semLimite) {
+      perfilAtual.ultimoResgateGratis = agoraMs;
+    }
+
+    const idsExistentes = new Set(minhasCartas.map((c) => c.id));
+    const novasParaLocal = cartasConfirmadas.filter((c) => !idsExistentes.has(c.id));
+    if (novasParaLocal.length > 0) {
+      minhasCartas = [...minhasCartas, ...novasParaLocal];
+    }
+
+    render();
+    abrirModalRevelacao(cartasConfirmadas);
   } catch (err) {
-    console.warn("Sincronização em segundo plano do pacote:", err);
+    console.error("Erro ao abrir pacote:", err);
+    mostrarToast(err?.message || "Não foi possível abrir o pacote.");
+    render();
+  } finally {
+    abrindoPacoteEmAndamento = false;
   }
 }
 
@@ -3752,6 +3845,7 @@ onAuthStateChanged(auth, async (user) => {
   try {
     usuarioAtual = user || null;
     if (!usuarioAtual) {
+      pararListenersTempoReal();
       perfilAtual = null;
       minhasCartas = [];
       jogadorAlvo = null;
@@ -3775,6 +3869,7 @@ onAuthStateChanged(auth, async (user) => {
       return;
     }
     await carregarDadosJogo();
+    iniciarListenersTempoReal(usuarioAtual.uid);
   } finally {
     carregandoSessao = false;
   }
