@@ -9,7 +9,8 @@ const ARTE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const ARQUIVOS_ESTATICOS = [
   "./",
   "./index.html",
-  "./app.js"
+  "./js/app.js",
+  "./data/catalogo.json"
 ];
 
 // Hosts que nunca devem passar pelo cache do Service Worker (dados ao vivo / auth / API)

@@ -3779,3 +3779,41 @@ onAuthStateChanged(auth, async (user) => {
     carregandoSessao = false;
   }
 });
+function registrarServiceWorkerJogo() {
+  if (!("serviceWorker" in navigator)) return;
+
+  window.addEventListener("load", async () => {
+    try {
+      const registration = await navigator.serviceWorker.register("./sw.js");
+
+      // Se já existe uma nova versão baixada esperando para assumir
+      if (registration.waiting) {
+        mostrarToast("Nova versão do jogo pronta! Atualizando em instantes...");
+        registration.waiting.postMessage({ tipo: "ATIVAR_NOVA_VERSAO" });
+      }
+
+      registration.addEventListener("updatefound", () => {
+        const novaWorker = registration.installing;
+        if (!novaWorker) return;
+
+        novaWorker.addEventListener("statechange", () => {
+          if (novaWorker.state === "installed" && navigator.serviceWorker.controller) {
+            mostrarToast("Nova versão do app disponível!");
+            novaWorker.postMessage({ tipo: "ATIVAR_NOVA_VERSAO" });
+          }
+        });
+      });
+
+      let recarregouPorSw = false;
+      navigator.serviceWorker.addEventListener("controllerchange", () => {
+        if (recarregouPorSw) return;
+        recarregouPorSw = true;
+        window.location.reload();
+      });
+    } catch (err) {
+      console.warn("Falha ao registrar Service Worker:", err);
+    }
+  });
+}
+
+registrarServiceWorkerJogo();
