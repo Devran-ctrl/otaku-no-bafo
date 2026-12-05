@@ -489,7 +489,10 @@ let ultimoResultadoDuelo = null;
 let duelandoEmAndamento = false;
 let unsubPerfilTempoReal = null;
 let unsubCartasTempoReal = null;
+let unsubDuelosEnviadosTempoReal = null;
+let unsubDuelosRecebidosTempoReal = null;
 let abrindoPacoteEmAndamento = false;
+const duelosConcluidosNotificados = new Set();
 
 function pararListenersTempoReal() {
   if (typeof unsubPerfilTempoReal === "function") {
@@ -505,11 +508,284 @@ function pararListenersTempoReal() {
     } catch (_) {}
   }
   unsubCartasTempoReal = null;
+
+  if (typeof unsubDuelosEnviadosTempoReal === "function") {
+    try {
+      unsubDuelosEnviadosTempoReal();
+    } catch (_) {}
+  }
+  unsubDuelosEnviadosTempoReal = null;
+
+  if (typeof unsubDuelosRecebidosTempoReal === "function") {
+    try {
+      unsubDuelosRecebidosTempoReal();
+    } catch (_) {}
+  }
+  unsubDuelosRecebidosTempoReal = null;
+}
+
+function obterCartasTimeParaAnimacaoDuelo(duelo, lado) {
+  if (!duelo) return [];
+  const souFrom = duelo.fromUserId === usuarioAtual?.uid;
+  const ehMeuLado = lado === "meu";
+
+  const cardsSalvos = ehMeuLado
+    ? (souFrom ? duelo.fromTeamCards : duelo.toTeamCards)
+    : (souFrom ? duelo.toTeamCards : duelo.fromTeamCards);
+
+  if (Array.isArray(cardsSalvos) && cardsSalvos.length > 0) {
+    return cardsSalvos.slice(0, 6);
+  }
+
+  if (ehMeuLado && perfilAtual) {
+    const slots = obterTimeSlots(perfilAtual);
+    const doTime = SLOTS_TIME_DEF.map((def) => minhasCartas.find((c) => c.id === slots[def.key])).filter(Boolean);
+    if (doTime.length > 0) return doTime.slice(0, 6);
+  }
+
+  const detalhes = ehMeuLado
+    ? (souFrom ? duelo.fromRollDetails : duelo.toRollDetails)
+    : (souFrom ? duelo.toRollDetails : duelo.fromRollDetails);
+
+  if (Array.isArray(detalhes) && detalhes.length > 0) {
+    return detalhes.slice(0, 6).map((d, idx) => {
+      const cat = localizarCatalogoCard({ personagem: d.personagem });
+      return {
+        id: `anim-${lado}-${idx}`,
+        characterId: cat?.id || "",
+        personagem: d.personagem || cat?.personagem || "Carta",
+        anime: cat?.anime || "Anime",
+        classe: cat?.classe || "atacante",
+        borda: Math.min(3, Math.max(1, Number(d.estrelas) || 1)),
+        print: 1,
+        imagem: cat?.imagem || "",
+        hue: cat?.hue || 42
+      };
+    });
+  }
+
+  return [];
+}
+
+function abrirModalAnimacaoDuelo(duelo) {
+  const modal = document.getElementById("modal");
+  if (!modal || !duelo || !usuarioAtual) return;
+
+  const resultado = montarResultadoDeDueloConcluido(duelo);
+  if (!resultado) return;
+
+  const minhasCartasAnim = obterCartasTimeParaAnimacaoDuelo(duelo, "meu");
+  const advCartasAnim = obterCartasTimeParaAnimacaoDuelo(duelo, "adv");
+
+  const renderColunaCartas = (lista, lado) => {
+    const itens = lista.length > 0 ? lista : Array.from({ length: 6 }, (_, i) => ({
+      id: `placeholder-${lado}-${i}`,
+      personagem: `Carta ${i + 1}`,
+      anime: "Time",
+      borda: 1,
+      print: 1,
+      hue: lado === "meu" ? 200 : 340
+    }));
+    return itens
+      .map(
+        (c, idx) => `
+          <div class="duel-clash-card ${lado === "meu" ? "left" : "right"}" style="--delay:${(idx % 3) * 0.14}s">
+            ${criarCardHtml(c)}
+          </div>
+        `
+      )
+      .join("");
+  };
+
+  modal.innerHTML = `
+    <style>
+      @keyframes duelClashLeft {
+        0%, 100% { transform: translateX(0) rotate(-3deg) scale(1); }
+        45% { transform: translateX(26px) rotate(6deg) scale(1.07); }
+        55% { transform: translateX(18px) rotate(2deg) scale(1.04); }
+      }
+      @keyframes duelClashRight {
+        0%, 100% { transform: translateX(0) rotate(3deg) scale(1); }
+        45% { transform: translateX(-26px) rotate(-6deg) scale(1.07); }
+        55% { transform: translateX(-18px) rotate(-2deg) scale(1.04); }
+      }
+      @keyframes duelSparkPulse {
+        0%, 100% { transform: scale(0.92); filter: drop-shadow(0 0 6px #ffd23f); }
+        50% { transform: scale(1.22); filter: drop-shadow(0 0 18px #ff4f8b); }
+      }
+      .duel-clash-stage {
+        background: var(--paper, #fffdf7);
+        border: 3px solid #171526;
+        border-radius: 18px;
+        box-shadow: 0 10px 0 #171526;
+        padding: 20px;
+        max-width: 860px;
+        width: 94vw;
+        color: #171526;
+        text-align: center;
+      }
+      .duel-clash-arena {
+        display: grid;
+        grid-template-columns: 1fr auto 1fr;
+        align-items: center;
+        gap: 14px;
+        margin: 16px 0;
+      }
+      .duel-clash-team {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 8px;
+        justify-items: center;
+      }
+      .duel-clash-card {
+        transform-origin: center;
+        width: 92px;
+      }
+      .duel-clash-card .card {
+        width: 92px !important;
+        min-height: 132px !important;
+        font-size: 10px !important;
+      }
+      .duel-clash-card .art {
+        height: 68px !important;
+      }
+      .duel-clash-card.left {
+        animation: duelClashLeft 0.65s ease-in-out infinite;
+        animation-delay: var(--delay, 0s);
+      }
+      .duel-clash-card.right {
+        animation: duelClashRight 0.65s ease-in-out infinite;
+        animation-delay: var(--delay, 0s);
+      }
+      .duel-clash-vs {
+        font-weight: 900;
+        font-size: 26px;
+        color: #ff4f8b;
+        animation: duelSparkPulse 0.65s ease-in-out infinite;
+        user-select: none;
+      }
+      @media (max-width: 680px) {
+        .duel-clash-arena {
+          grid-template-columns: 1fr;
+        }
+        .duel-clash-card {
+          width: 78px;
+        }
+        .duel-clash-card .card {
+          width: 78px !important;
+          min-height: 114px !important;
+        }
+      }
+    </style>
+
+    <div class="duel-clash-stage" id="duel-clash-modal-box">
+      <div id="duel-fase-colisao">
+        <span class="tag" style="background:#ffd23f;color:#171526">⚔️ DUELO EM ANDAMENTO</span>
+        <h2 style="margin:10px 0 4px">Disputa de Times!</h2>
+        <p class="sub" style="margin-bottom:8px">
+          <b>Você (${perfilAtual?.nome || "Jogador"})</b> vs <b>${resultado.adversarioNome}</b>
+        </p>
+
+        <div class="duel-clash-arena">
+          <div>
+            <div style="font-weight:800;font-size:13px;margin-bottom:6px">Seu Time</div>
+            <div class="duel-clash-team">${renderColunaCartas(minhasCartasAnim, "meu")}</div>
+          </div>
+          <div class="duel-clash-vs">⚡VS⚡</div>
+          <div>
+            <div style="font-weight:800;font-size:13px;margin-bottom:6px">${resultado.adversarioNome}</div>
+            <div class="duel-clash-team">${renderColunaCartas(advCartasAnim, "adv")}</div>
+          </div>
+        </div>
+
+        <p class="sub" style="margin:0;font-weight:700">Calculando rolagem das cartas...</p>
+      </div>
+
+      <div id="duel-fase-resultado" style="display:none">
+        <span class="tag" style="background:${resultado.venceu ? "#22c55e" : "#ef4444"};color:#fff">
+          ${resultado.venceu ? "🏆 VITÓRIA (+100 RYOUS)" : "💥 DERROTA (-50 RYOUS)"}
+        </span>
+        <h2 style="margin:10px 0 6px">
+          ${resultado.venceu ? "Você venceu o duelo!" : "Você perdeu o duelo!"}
+        </h2>
+        ${
+          resultado.desempateInfo
+            ? `<p class="sub" style="font-weight:800;margin-bottom:10px">${resultado.desempateInfo}</p>`
+            : ""
+        }
+        <div class="duel-scoreboard" style="text-align:left;margin-bottom:14px">
+          <div class="duel-box ${resultado.venceu ? "win" : "lose"}">
+            <b>Você (${perfilAtual?.nome || "Jogador"})</b>
+            <div class="duel-score">${resultado.meuTotal} Ryous</div>
+            <div class="slot-meta">
+              ${
+                resultado.meusDetalhes
+                  .map((d) => `${d.personagem} (${"★".repeat(d.estrelas)}): +${d.ryous}`)
+                  .join(" • ") || "Sem cartas"
+              }
+            </div>
+          </div>
+          <div class="vs">VS</div>
+          <div class="duel-box ${!resultado.venceu ? "win" : "lose"}">
+            <b>${resultado.adversarioNome} (ID: ${resultado.adversarioId})</b>
+            <div class="duel-score">${resultado.advTotal} Ryous</div>
+            <div class="slot-meta">
+              ${
+                resultado.advDetalhes
+                  .map((d) => `${d.personagem} (${"★".repeat(d.estrelas)}): +${d.ryous}`)
+                  .join(" • ") || "Sem cartas"
+              }
+            </div>
+          </div>
+        </div>
+
+        <div class="row" style="justify-content:center;gap:10px">
+          <button type="button" class="btn y" id="btn-fechar-modal-duelo">Continuar</button>
+        </div>
+      </div>
+    </div>
+  `;
+
+  modal.classList.add("on", "flash");
+  setTimeout(() => modal.classList.remove("flash"), 650);
+
+  const timerRevelar = setTimeout(() => {
+    const faseColisao = document.getElementById("duel-fase-colisao");
+    const faseResultado = document.getElementById("duel-fase-resultado");
+    if (faseColisao) faseColisao.style.display = "none";
+    if (faseResultado) faseResultado.style.display = "block";
+    mostrarToast(
+      resultado.venceu
+        ? `Vitória no duelo contra ${resultado.adversarioNome}! +100 Ryous!`
+        : `Derrota no duelo contra ${resultado.adversarioNome}! -50 Ryous.`
+    );
+  }, 2400);
+
+  const fecharModalDuelo = () => {
+    clearTimeout(timerRevelar);
+    modal.classList.remove("on");
+    modal.innerHTML = "";
+    modal.onclick = null;
+  };
+
+  document.getElementById("btn-fechar-modal-duelo")?.addEventListener("click", fecharModalDuelo);
+  modal.onclick = (e) => {
+    const box = document.getElementById("duel-clash-modal-box");
+    if (box && !box.contains(e.target)) {
+      fecharModalDuelo();
+    }
+  };
 }
 
 function iniciarListenersTempoReal(uid) {
   pararListenersTempoReal();
   if (!uid) return;
+
+  for (const d of [...duelosEnviados, ...duelosRecebidos]) {
+    if (d.status === "completed") {
+      duelosConcluidosNotificados.add(d.id);
+    }
+  }
 
   const userRef = doc(db, "users", uid);
   unsubPerfilTempoReal = onSnapshot(
@@ -547,6 +823,72 @@ function iniciarListenersTempoReal(uid) {
     },
     (err) => {
       console.warn("Erro no listener em tempo real das cartas:", err);
+    }
+  );
+
+  const ordenarDesc = (a, b) => {
+    const ta = a.createdAt?.toMillis ? a.createdAt.toMillis() : Number(a.createdAt || 0);
+    const tb = b.createdAt?.toMillis ? b.createdAt.toMillis() : Number(b.createdAt || 0);
+    return tb - ta;
+  };
+
+  let primeiraCargaEnviados = true;
+  const qDuelosEnviados = query(collection(db, "duels"), where("fromUserId", "==", uid));
+  unsubDuelosEnviadosTempoReal = onSnapshot(
+    qDuelosEnviados,
+    (snap) => {
+      if (!usuarioAtual || usuarioAtual.uid !== uid) return;
+      const lista = snap.docs.map((d) => ({ id: d.id, ...d.data() })).sort(ordenarDesc);
+      duelosEnviados = lista;
+      ultimaAtualizacaoDuelos = Date.now();
+
+      for (const d of lista) {
+        if (d.status === "completed") {
+          if (primeiraCargaEnviados) {
+            duelosConcluidosNotificados.add(d.id);
+          } else if (!duelosConcluidosNotificados.has(d.id)) {
+            duelosConcluidosNotificados.add(d.id);
+            dueloAtivoEmVisualizacao = d;
+            ultimoResultadoDuelo = montarResultadoDeDueloConcluido(d);
+            abrirModalAnimacaoDuelo(d);
+          }
+        }
+      }
+      primeiraCargaEnviados = false;
+      render();
+    },
+    (err) => {
+      console.warn("Erro no listener em tempo real dos duelos enviados:", err);
+    }
+  );
+
+  let primeiraCargaRecebidos = true;
+  const qDuelosRecebidos = query(collection(db, "duels"), where("toUserId", "==", uid));
+  unsubDuelosRecebidosTempoReal = onSnapshot(
+    qDuelosRecebidos,
+    (snap) => {
+      if (!usuarioAtual || usuarioAtual.uid !== uid) return;
+      const lista = snap.docs.map((d) => ({ id: d.id, ...d.data() })).sort(ordenarDesc);
+      duelosRecebidos = lista;
+      ultimaAtualizacaoDuelos = Date.now();
+
+      for (const d of lista) {
+        if (d.status === "completed") {
+          if (primeiraCargaRecebidos) {
+            duelosConcluidosNotificados.add(d.id);
+          } else if (!duelosConcluidosNotificados.has(d.id)) {
+            duelosConcluidosNotificados.add(d.id);
+            dueloAtivoEmVisualizacao = d;
+            ultimoResultadoDuelo = montarResultadoDeDueloConcluido(d);
+            abrirModalAnimacaoDuelo(d);
+          }
+        }
+      }
+      primeiraCargaRecebidos = false;
+      render();
+    },
+    (err) => {
+      console.warn("Erro no listener em tempo real dos duelos recebidos:", err);
     }
   );
 }
@@ -2207,14 +2549,28 @@ async function enviarSolicitacaoDuelo() {
   duelandoEmAndamento = true;
   try {
     const novoRef = doc(collection(db, "duels"));
+    const slotsMeuTime = obterTimeSlots(perfilAtual);
+    const minhasCartasTime = SLOTS_TIME_DEF
+      .map((def) => minhasCartas.find((c) => c.id === slotsMeuTime[def.key]))
+      .filter(Boolean)
+      .map((c) => serializarCartaParaTroca(c));
+
+    const slotsAdvTime = obterTimeSlots(perfilConsultado);
+    const advCartasTime = SLOTS_TIME_DEF
+      .map((def) => cartasPerfilConsultado.find((c) => c.id === slotsAdvTime[def.key]))
+      .filter(Boolean)
+      .map((c) => serializarCartaParaTroca(c));
+
     const payload = {
       id: novoRef.id,
       fromUserId: usuarioAtual.uid,
       fromPlayerId: perfilAtual.playerId,
       fromUserName: perfilAtual.nome,
+      fromTeamCards: minhasCartasTime,
       toUserId: perfilConsultado.uid,
       toPlayerId: perfilConsultado.playerId,
       toUserName: perfilConsultado.nome,
+      toTeamCards: advCartasTime,
       status: "pending",
       createdAt: serverTimestamp()
     };
@@ -2360,11 +2716,25 @@ async function responderSolicitacaoDuelo(dueloId, aceitar) {
         }
       }
 
+      const slotsMeu = obterTimeSlots(perfilAtual);
+      const cardsMeu = SLOTS_TIME_DEF
+        .map((def) => minhasCartas.find((c) => c.id === slotsMeu[def.key]))
+        .filter(Boolean)
+        .map((c) => serializarCartaParaTroca(c));
+
+      const slotsOutro = obterTimeSlots(perfilOutro);
+      const cardsOutro = SLOTS_TIME_DEF
+        .map((def) => cartasOutro.find((c) => c.id === slotsOutro[def.key]))
+        .filter(Boolean)
+        .map((c) => serializarCartaParaTroca(c));
+
       tx.update(dueloRef, {
         status: "completed",
         winnerUserId,
         fromScore: fromTotal,
         toScore: toTotal,
+        fromTeamCards: ehQuemRecebeu ? cardsOutro : cardsMeu,
+        toTeamCards: ehQuemRecebeu ? cardsMeu : cardsOutro,
         fromRollDetails: ehQuemRecebeu ? timeOutro.detalhes : meuTime.detalhes,
         toRollDetails: ehQuemRecebeu ? meuTime.detalhes : timeOutro.detalhes,
         desempateInfo,
@@ -2377,29 +2747,40 @@ async function responderSolicitacaoDuelo(dueloId, aceitar) {
       perfilConsultado.pontos = novoOutroSaldo;
     }
 
+    const slotsMeuFinal = obterTimeSlots(perfilAtual);
+    const cardsMeuFinal = SLOTS_TIME_DEF
+      .map((def) => minhasCartas.find((c) => c.id === slotsMeuFinal[def.key]))
+      .filter(Boolean)
+      .map((c) => serializarCartaParaTroca(c));
+
+    const slotsOutroFinal = obterTimeSlots(perfilOutro);
+    const cardsOutroFinal = SLOTS_TIME_DEF
+      .map((def) => cartasOutro.find((c) => c.id === slotsOutroFinal[def.key]))
+      .filter(Boolean)
+      .map((c) => serializarCartaParaTroca(c));
+
     const dueloConcluido = {
       ...dueloLocal,
       status: "completed",
       winnerUserId,
       fromScore: fromTotal,
       toScore: toTotal,
+      fromTeamCards: ehQuemRecebeu ? cardsOutroFinal : cardsMeuFinal,
+      toTeamCards: ehQuemRecebeu ? cardsMeuFinal : cardsOutroFinal,
       fromRollDetails: ehQuemRecebeu ? timeOutro.detalhes : meuTime.detalhes,
       toRollDetails: ehQuemRecebeu ? meuTime.detalhes : timeOutro.detalhes,
       desempateInfo
     };
 
+    duelosConcluidosNotificados.add(dueloId);
     dueloAtivoEmVisualizacao = dueloConcluido;
     ultimoResultadoDuelo = montarResultadoDeDueloConcluido(dueloConcluido);
 
     duelosRecebidos = duelosRecebidos.map((d) => (d.id === dueloId ? dueloConcluido : d));
     duelosEnviados = duelosEnviados.map((d) => (d.id === dueloId ? dueloConcluido : d));
 
-    mostrarToast(
-      euVenci
-        ? `Vitória no duelo! Você ganhou +100 Ryous!`
-        : `Derrota no duelo! Você perdeu 50 Ryous.`
-    );
     render();
+    abrirModalAnimacaoDuelo(dueloConcluido);
   } catch (err) {
     console.error("Erro ao aceitar/executar duelo:", err);
     mostrarToast(err?.message || "Não foi possível concluir o duelo.");
