@@ -1240,7 +1240,7 @@ function normalizarBuscaCatalogo(texto = "") {
     .trim()
     .toLowerCase()
     .normalize("NFD")
-    .replace(/[̀-ͯ]/g, "");
+    .replace(/[\u0300-\u036f]/g, "");
 }
 
 function normalizarBuscaColecao(texto = "") {
@@ -1669,67 +1669,111 @@ async function atribuirCartaAoSlot(slotKey, cartaId) {
   render();
 }
 
+let coletandoTimeEmAndamento = false;
+
 async function coletarRyousTime() {
-  if (!usuarioAtual || !perfilAtual) return;
-  const semLimite = ehContaSemLimite();
-  const { ciclos } = calcularCiclosCompletosHora();
-  const ciclosEfetivos = semLimite ? Math.max(1, ciclos) : ciclos;
+  if (!usuarioAtual || !perfilAtual || coletandoTimeEmAndamento) return;
 
-  if (ciclosEfetivos <= 0) {
-    mostrarToast("Aguarde completar 1 hora para coletar os Ryous do seu time.");
-    return;
+  coletandoTimeEmAndamento = true;
+  const btnColetar = document.getElementById("btn-coletar-time");
+  if (btnColetar) {
+    btnColetar.disabled = true;
+    btnColetar.textContent = "Coletando...";
   }
 
-  const slots = obterTimeSlots(perfilAtual);
-  let totalGerado = 0;
-  const detalhes = [];
+  try {
+    const semLimite = ehContaSemLimite();
+    const { ciclos: ciclosLocais } = calcularCiclosCompletosHora();
+    const ciclosEfetivosLocais = semLimite ? Math.max(1, ciclosLocais) : ciclosLocais;
 
-  for (let c = 0; c < ciclosEfetivos; c++) {
-    for (const def of SLOTS_TIME_DEF) {
-      const cardId = slots[def.key];
-      if (!cardId) continue;
-      const carta = minhasCartas.find((item) => item.id === cardId);
-      if (!carta) continue;
-
-      const bonusDupla = calcularBonusDuplaSlot(slots, def.classe);
-      const res = simularRolagemCartaNoSlot(carta, def.classe, bonusDupla);
-      totalGerado += res.ryous;
-
-      if (c === ciclosEfetivos - 1) {
-        detalhes.push(
-          `${def.titulo}: ${carta.personagem} (${res.ryous} Ryous • faixa ${res.faixa}, chance máx. ${res.chanceMaximaPercent}%)`
-        );
-      }
+    if (ciclosEfetivosLocais <= 0) {
+      mostrarToast("Aguarde completar 1 hora para coletar os Ryous do seu time.");
+      return;
     }
-  }
 
-  if (totalGerado <= 0) {
-    mostrarToast("Escale cartas nos 6 slots do seu time para gerar Ryous.");
-    return;
-  }
+    const slots = obterTimeSlots(perfilAtual);
+    const cartasEscaladas = SLOTS_TIME_DEF.map((def) => {
+      const cardId = slots[def.key];
+      const carta = cardId ? minhasCartas.find((item) => item.id === cardId) : null;
+      return { def, carta };
+    }).filter((item) => Boolean(item.carta));
 
-  const agoraColeta = Date.now();
-  await runTransaction(db, async (tx) => {
-    const userRef = doc(db, "users", usuarioAtual.uid);
-    const snap = await tx.get(userRef);
-    const dados = snap.data() || {};
-    tx.update(userRef, {
-      pontos: (dados.pontos || 0) + totalGerado,
-      ultimaColetaVitrine: agoraColeta
+    if (cartasEscaladas.length === 0) {
+      mostrarToast("Escale cartas nos 6 slots do seu time para gerar Ryous.");
+      return;
+    }
+
+    let totalGerado = 0;
+    const detalhes = [];
+    let ciclosFinais = ciclosEfetivosLocais;
+    let novoSaldoFinal = Number(perfilAtual.pontos || 0);
+    let agoraColeta = Date.now();
+
+    await runTransaction(db, async (tx) => {
+      const userRef = doc(db, "users", usuarioAtual.uid);
+      const snap = await tx.get(userRef);
+      if (!snap.exists()) {
+        throw new Error("Perfil do jogador não encontrado.");
+      }
+
+      const dados = snap.data() || {};
+      agoraColeta = Date.now();
+      const baseTempoServidor = Number(dados.ultimaColetaVitrine || dados.criadoEm || agoraColeta);
+      const decorridoServidor = Math.max(0, agoraColeta - baseTempoServidor);
+      const ciclosServidor = Math.floor(decorridoServidor / UMA_HORA_MS);
+      const ciclosValidos = semLimite ? Math.max(1, ciclosServidor) : ciclosServidor;
+
+      if (ciclosValidos <= 0) {
+        throw new Error("Os Ryous deste ciclo já foram coletados. Aguarde completar 1 hora.");
+      }
+
+      ciclosFinais = ciclosValidos;
+      totalGerado = 0;
+      detalhes.length = 0;
+
+      for (let c = 0; c < ciclosValidos; c++) {
+        for (const { def, carta } of cartasEscaladas) {
+          const bonusDupla = calcularBonusDuplaSlot(slots, def.classe);
+          const res = simularRolagemCartaNoSlot(carta, def.classe, bonusDupla);
+          totalGerado += res.ryous;
+
+          if (c === ciclosValidos - 1) {
+            detalhes.push(
+              `${def.titulo}: ${carta.personagem} (${res.ryous} Ryous • faixa ${res.faixa}, chance máx. ${res.chanceMaximaPercent}%)`
+            );
+          }
+        }
+      }
+
+      if (totalGerado <= 0) {
+        throw new Error("Escale cartas nos 6 slots do seu time para gerar Ryous.");
+      }
+
+      novoSaldoFinal = Number(dados.pontos || 0) + totalGerado;
+      tx.update(userRef, {
+        pontos: novoSaldoFinal,
+        ultimaColetaVitrine: agoraColeta
+      });
     });
-  });
 
-  perfilAtual.pontos = (perfilAtual.pontos || 0) + totalGerado;
-  perfilAtual.ultimaColetaVitrine = agoraColeta;
+    perfilAtual.pontos = novoSaldoFinal;
+    perfilAtual.ultimaColetaVitrine = agoraColeta;
 
-  ultimoResultadoColeta = {
-    totalGerado,
-    ciclos: ciclosEfetivos,
-    detalhes
-  };
+    ultimoResultadoColeta = {
+      totalGerado,
+      ciclos: ciclosFinais,
+      detalhes
+    };
 
-  mostrarToast(`+${totalGerado} Ryous coletados!`);
-  render();
+    mostrarToast(`+${totalGerado} Ryous coletados!`);
+    render();
+  } catch (err) {
+    console.error("Erro ao coletar Ryous do time:", err);
+    mostrarToast(err?.message || "Não foi possível coletar os Ryous agora.");
+    render();
+  } finally {
+    coletandoTimeEmAndamento = false;
+  }
 }
 
 function abrirModalRevelacao(cartasCriadas) {
@@ -3433,8 +3477,10 @@ function atualizarStatusTempoNaTela() {
     }
     const btnColetar = document.getElementById("btn-coletar-time");
     if (btnColetar) {
-      btnColetar.disabled = !podeColetar;
-      btnColetar.textContent = `Coletar Ryous ${semLimite ? "(Ilimitado)" : ciclos > 0 ? `(${ciclos}h)` : ""}`.trim();
+      btnColetar.disabled = coletandoTimeEmAndamento || !podeColetar;
+      btnColetar.textContent = coletandoTimeEmAndamento
+        ? "Coletando..."
+        : `Coletar Ryous ${semLimite ? "(Ilimitado)" : ciclos > 0 ? `(${ciclos}h)` : ""}`.trim();
     }
   } else if (rota === "pacotes") {
     const ultimoGratis = perfilAtual?.ultimoResgateGratis || 0;
@@ -3499,8 +3545,8 @@ function renderInicio(app) {
             </p>
           </div>
           <span class="sp"></span>
-          <button type="button" class="btn y" id="btn-coletar-time" ${podeColetar ? "" : "disabled"}>
-            Coletar Ryous ${semLimite ? "(Ilimitado)" : ciclos > 0 ? `(${ciclos}h)` : ""}
+          <button type="button" class="btn y" id="btn-coletar-time" ${!coletandoTimeEmAndamento && podeColetar ? "" : "disabled"}>
+            ${coletandoTimeEmAndamento ? "Coletando..." : `Coletar Ryous ${semLimite ? "(Ilimitado)" : ciclos > 0 ? `(${ciclos}h)` : ""}`}
           </button>
         </div>
 
@@ -4255,6 +4301,7 @@ onAuthStateChanged(auth, async (user) => {
     carregandoSessao = false;
   }
 });
+
 function registrarServiceWorkerJogo() {
   if (!("serviceWorker" in navigator)) return;
 
