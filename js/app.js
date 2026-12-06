@@ -1670,9 +1670,15 @@ async function atribuirCartaAoSlot(slotKey, cartaId) {
 }
 
 let coletandoTimeEmAndamento = false;
+let ultimaColetaConcluidaEm = 0;
 
 async function coletarRyousTime() {
-  if (!usuarioAtual || !perfilAtual || coletandoTimeEmAndamento) return;
+  if (!usuarioAtual || !perfilAtual) return;
+
+  const agoraClique = Date.now();
+  if (coletandoTimeEmAndamento || agoraClique - ultimaColetaConcluidaEm < 1500) {
+    return;
+  }
 
   coletandoTimeEmAndamento = true;
   const btnColetar = document.getElementById("btn-coletar-time");
@@ -1756,8 +1762,14 @@ async function coletarRyousTime() {
       });
     });
 
+    ultimaColetaConcluidaEm = Date.now();
     perfilAtual.pontos = novoSaldoFinal;
     perfilAtual.ultimaColetaVitrine = agoraColeta;
+
+    const coinsEl = document.getElementById("coins");
+    if (coinsEl) {
+      coinsEl.textContent = String(novoSaldoFinal);
+    }
 
     ultimoResultadoColeta = {
       totalGerado,
@@ -3477,7 +3489,8 @@ function atualizarStatusTempoNaTela() {
     }
     const btnColetar = document.getElementById("btn-coletar-time");
     if (btnColetar) {
-      btnColetar.disabled = coletandoTimeEmAndamento || !podeColetar;
+      const bloqueado = coletandoTimeEmAndamento || Date.now() - ultimaColetaConcluidaEm < 1500 || !podeColetar;
+      btnColetar.disabled = bloqueado;
       btnColetar.textContent = coletandoTimeEmAndamento
         ? "Coletando..."
         : `Coletar Ryous ${semLimite ? "(Ilimitado)" : ciclos > 0 ? `(${ciclos}h)` : ""}`.trim();
