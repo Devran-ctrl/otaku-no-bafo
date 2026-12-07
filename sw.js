@@ -1,11 +1,10 @@
-const VERSAO_CACHE = "otaku-no-bafo-v1";
+const VERSAO_CACHE = "otaku-no-bafo-v2";
 const CACHE_ESTATICO = `otaku-static-${VERSAO_CACHE}`;
 const CACHE_ARTES = "otaku-artes-v1";
 
 const MAX_ARTES_EM_CACHE = 400;
 const ARTE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
-// Arquivos locais básicos do app (ajuste se tiver outros caminhos estáticos)
 const ARQUIVOS_ESTATICOS = [
   "./",
   "./index.html",
@@ -13,7 +12,6 @@ const ARQUIVOS_ESTATICOS = [
   "./data/catalogo.json"
 ];
 
-// Hosts que nunca devem passar pelo cache do Service Worker (dados ao vivo / auth / API)
 const HOSTS_IGNORADOS = [
   "firestore.googleapis.com",
   "firebaseio.com",
@@ -28,8 +26,6 @@ self.addEventListener("install", (event) => {
   event.waitUntil(
     caches.open(CACHE_ESTATICO).then((cache) => cache.addAll(ARQUIVOS_ESTATICOS))
   );
-  // Não força skipWaiting automático quando já há uma versão ativa,
-  // evitando recarregar no meio de um duelo, abertura de pacote ou edição.
   if (!self.registration.active) {
     self.skipWaiting();
   }
@@ -69,6 +65,10 @@ function ehImagemDeCarta(url) {
   return /\.(png|jpe?g|webp|gif|avif|svg)$/i.test(url.pathname);
 }
 
+function ehArquivoDeCodigoOuDados(url) {
+  return /\.(js|mjs|json|css|html)$/i.test(url.pathname);
+}
+
 async function apararCacheArtes(cache) {
   const chaves = await cache.keys();
   const excedente = chaves.length - MAX_ARTES_EM_CACHE;
@@ -90,7 +90,6 @@ async function buscarArteComCache(event, request, url) {
 
   try {
     const resposta = await fetch(request);
-    // Só cacheia respostas válidas e com CORS (evita respostas opacas gigantes)
     if (resposta && resposta.ok && (resposta.type === "basic" || resposta.type === "cors")) {
       const headers = new Headers(resposta.headers);
       headers.set("x-sw-saved-at", String(Date.now()));
@@ -116,25 +115,48 @@ self.addEventListener("fetch", (event) => {
   const url = new URL(request.url);
   if (ehRequisicaoIgnorada(url)) return;
 
-  // Navegação da página: tenta rede primeiro, cai no cache se estiver sem conexão
   if (request.mode === "navigate") {
     event.respondWith(
-      fetch(request).catch(async () => {
-        const cache = await caches.open(CACHE_ESTATICO);
-        return (await cache.match("./index.html")) || Response.error();
-      })
+      fetch(request)
+        .then((res) => {
+          const copia = res.clone();
+          caches.open(CACHE_ESTATICO).then((cache) => cache.put("./index.html", copia)).catch(() => {});
+          return res;
+        })
+        .catch(async () => {
+          const cache = await caches.open(CACHE_ESTATICO);
+          return (await cache.match("./index.html")) || Response.error();
+        })
     );
     return;
   }
 
-  // Imagens/artes de cartas: cache com validade de 7 dias e limite de itens
   if (ehImagemDeCarta(url)) {
     event.respondWith(buscarArteComCache(event, request, url));
     return;
   }
 
-  // Demais assets da mesma origem: cache-first com fallback de rede
   if (url.origin === self.location.origin) {
+    if (ehArquivoDeCodigoOuDados(url)) {
+      event.respondWith(
+        (async () => {
+          const cache = await caches.open(CACHE_ESTATICO);
+          try {
+            const resposta = await fetch(request);
+            if (resposta && resposta.ok && resposta.type === "basic") {
+              cache.put(request, resposta.clone()).catch(() => {});
+            }
+            return resposta;
+          } catch (err) {
+            const emCache = await cache.match(request);
+            if (emCache) return emCache;
+            throw err;
+          }
+        })()
+      );
+      return;
+    }
+
     event.respondWith(
       (async () => {
         const cache = await caches.open(CACHE_ESTATICO);
