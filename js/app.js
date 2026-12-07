@@ -27,6 +27,7 @@ const TTL_BUSCA_JOGADOR_MS = 45 * 1000;
 
 const PRECO_PACOTE_CLASSICO = 130;
 const PRECO_PACOTE_PREMIUM = 350;
+const LANCE_INCREMENTO_MINIMO = 10;
 
 const EMAILS_SEM_LIMITE = new Set([
   "cristianerlon@gmail.com"
@@ -487,41 +488,41 @@ let ultimaAtualizacaoDuelos = 0;
 let dueloAtivoEmVisualizacao = null;
 let ultimoResultadoDuelo = null;
 let duelandoEmAndamento = false;
+let leiloesAtivos = [];
+let abaLeilao = "mural";
+let cartaSelecionadaLeilaoId = "";
+let lanceInicialInput = "50";
+let duracaoHorasLeilao = "24";
+let buscaLeilaoTexto = "";
+let filtroBordaLeilao = "todas";
+let acaoLeilaoEmAndamento = false;
 let unsubPerfilTempoReal = null;
 let unsubCartasTempoReal = null;
 let unsubDuelosEnviadosTempoReal = null;
 let unsubDuelosRecebidosTempoReal = null;
+let unsubLeiloesTempoReal = null;
 let abrindoPacoteEmAndamento = false;
 const duelosConcluidosNotificados = new Set();
 
 function pararListenersTempoReal() {
-  if (typeof unsubPerfilTempoReal === "function") {
-    try {
-      unsubPerfilTempoReal();
-    } catch (_) {}
+  for (const fn of [
+    unsubPerfilTempoReal,
+    unsubCartasTempoReal,
+    unsubDuelosEnviadosTempoReal,
+    unsubDuelosRecebidosTempoReal,
+    unsubLeiloesTempoReal
+  ]) {
+    if (typeof fn === "function") {
+      try {
+        fn();
+      } catch (_) {}
+    }
   }
   unsubPerfilTempoReal = null;
-
-  if (typeof unsubCartasTempoReal === "function") {
-    try {
-      unsubCartasTempoReal();
-    } catch (_) {}
-  }
   unsubCartasTempoReal = null;
-
-  if (typeof unsubDuelosEnviadosTempoReal === "function") {
-    try {
-      unsubDuelosEnviadosTempoReal();
-    } catch (_) {}
-  }
   unsubDuelosEnviadosTempoReal = null;
-
-  if (typeof unsubDuelosRecebidosTempoReal === "function") {
-    try {
-      unsubDuelosRecebidosTempoReal();
-    } catch (_) {}
-  }
   unsubDuelosRecebidosTempoReal = null;
+  unsubLeiloesTempoReal = null;
 }
 
 function obterCartasTimeParaAnimacaoDuelo(duelo, lado) {
@@ -891,6 +892,25 @@ function iniciarListenersTempoReal(uid) {
       console.warn("Erro no listener em tempo real dos duelos recebidos:", err);
     }
   );
+
+  const qLeiloes = query(collection(db, "auctions"), where("status", "==", "active"));
+  unsubLeiloesTempoReal = onSnapshot(
+    qLeiloes,
+    (snap) => {
+      if (!usuarioAtual) return;
+      leiloesAtivos = snap.docs
+        .map((d) => ({ id: d.id, ...d.data() }))
+        .sort((a, b) => Number(a.endsAt || 0) - Number(b.endsAt || 0));
+      if (obterRotaAtual() === "leilao") {
+        render();
+      } else {
+        renderNav(obterRotaAtual());
+      }
+    },
+    (err) => {
+      console.warn("Erro no listener em tempo real dos leilões:", err);
+    }
+  );
 }
 
 const ultimoPrintCache = new Map();
@@ -1185,6 +1205,17 @@ function formatarDuracao(ms) {
   return `${String(min).padStart(2, "0")}:${String(seg).padStart(2, "0")}`;
 }
 
+function formatarTempoRestanteLeilao(endsAt) {
+  const diff = Math.max(0, Number(endsAt || 0) - Date.now());
+  if (diff <= 0) return "Tempo esgotado";
+  const totalSeg = Math.floor(diff / 1000);
+  const h = Math.floor(totalSeg / 3600);
+  const m = Math.floor((totalSeg % 3600) / 60);
+  const s = totalSeg % 60;
+  if (h > 0) return `${h}h ${String(m).padStart(2, "0")}m`;
+  return `${String(m).padStart(2, "0")}m:${String(s).padStart(2, "0")}s`;
+}
+
 function gerarImagemFallback(personagem, anime, cor = "#ffd23f") {
   const chave = `${personagem}|${anime}|${cor}`;
   if (fallbackImagemCache.has(chave)) {
@@ -1397,7 +1428,7 @@ function abrirVisualizacaoCarta(carta) {
   modal.innerHTML = `
     <div id="card-preview-box" style="display:flex;flex-direction:column;align-items:center;gap:14px;max-width:92vw">
       <div style="transform:scale(1.38);transform-origin:center;margin:28px 0">
-        ${criarCardHtml(carta, carta.inTrade ? "em-troca" : "")}
+        ${criarCardHtml(carta, carta.inTrade || carta.inAuction ? "em-troca" : "")}
       </div>
       <span class="sub" style="color:#e2e8f0;font-size:13px;margin:0">Clique fora da carta para fechar</span>
     </div>
@@ -1650,8 +1681,8 @@ async function atribuirCartaAoSlot(slotKey, cartaId) {
       mostrarToast("Carta não encontrada na sua coleção.");
       return;
     }
-    if (carta.inTrade) {
-      mostrarToast("Cartas em troca não podem ser escaladas no time.");
+    if (carta.inTrade || carta.inAuction) {
+      mostrarToast("Cartas em troca ou leilão não podem ser escaladas no time.");
       return;
     }
     for (const k of Object.keys(slots)) {
@@ -1667,6 +1698,571 @@ async function atribuirCartaAoSlot(slotKey, cartaId) {
   slotAtivoSelecao = null;
   mostrarToast(cartaId ? "Carta escalada no time!" : "Slot esvaziado.");
   render();
+}
+
+async function criarLeilaoCarta() {
+  if (!usuarioAtual || !perfilAtual || acaoLeilaoEmAndamento) return;
+
+  const carta = minhasCartas.find((c) => c.id === cartaSelecionadaLeilaoId);
+  if (!carta) {
+    mostrarToast("Selecione uma carta disponível da sua coleção.");
+    return;
+  }
+
+  const slots = obterTimeSlots(perfilAtual);
+  if (Object.values(slots).includes(carta.id)) {
+    mostrarToast("Remova a carta do seu time antes de colocá-la em leilão.");
+    return;
+  }
+  if (carta.inTrade || carta.inAuction) {
+    mostrarToast("Esta carta já está bloqueada em troca ou leilão.");
+    return;
+  }
+
+  const lanceInicial = Math.floor(Number(lanceInicialInput || 0));
+  if (!Number.isFinite(lanceInicial) || lanceInicial < 10) {
+    mostrarToast("O lance inicial deve ser de pelo menos 10 Ryous.");
+    return;
+  }
+
+  const horas = Math.min(168, Math.max(1, Math.floor(Number(duracaoHorasLeilao) || 24)));
+  const endsAt = Date.now() + horas * UMA_HORA_MS;
+
+  acaoLeilaoEmAndamento = true;
+  render();
+
+  try {
+    const leilaoRef = doc(collection(db, "auctions"));
+    const cardRef = doc(db, "cards", carta.id);
+    const snapshotCarta = serializarCartaParaTroca(carta);
+
+    await runTransaction(db, async (tx) => {
+      const cardSnap = await tx.get(cardRef);
+      if (!cardSnap.exists()) throw new Error("Carta não encontrada.");
+      const cDados = cardSnap.data();
+      if (cDados.ownerId !== usuarioAtual.uid) throw new Error("Você não é o dono desta carta.");
+      if (cDados.inTrade || cDados.inAuction) {
+        throw new Error("Esta carta já está reservada em outra operação.");
+      }
+
+      tx.update(cardRef, { inAuction: true, auctionId: leilaoRef.id });
+      tx.set(leilaoRef, {
+        id: leilaoRef.id,
+        cardId: carta.id,
+        card: snapshotCarta,
+        sellerUserId: usuarioAtual.uid,
+        sellerPlayerId: perfilAtual.playerId || "---",
+        sellerName: perfilAtual.nome || "Jogador",
+        startingBid: lanceInicial,
+        currentBid: 0,
+        minNextBid: lanceInicial,
+        highestBidderId: null,
+        highestBidderPlayerId: null,
+        highestBidderName: null,
+        bidsCount: 0,
+        endsAt,
+        status: "active",
+        createdAt: serverTimestamp()
+      });
+    });
+
+    cartaSelecionadaLeilaoId = "";
+    abaLeilao = "mural";
+    mostrarToast(`"${snapshotCarta.personagem}" entrou no mural de leilões!`);
+  } catch (err) {
+    console.error("Erro ao criar leilão:", err);
+    mostrarToast(err?.message || "Não foi possível criar o leilão.");
+  } finally {
+    acaoLeilaoEmAndamento = false;
+    render();
+  }
+}
+
+async function darLanceLeilao(auctionId, valorLanceBruto) {
+  if (!usuarioAtual || !perfilAtual || acaoLeilaoEmAndamento) return;
+
+  const valorLance = Math.floor(Number(valorLanceBruto || 0));
+  if (!Number.isFinite(valorLance) || valorLance <= 0) {
+    mostrarToast("Informe um valor de lance válido em Ryous.");
+    return;
+  }
+
+  acaoLeilaoEmAndamento = true;
+  render();
+
+  try {
+    await runTransaction(db, async (tx) => {
+      const leilaoRef = doc(db, "auctions", auctionId);
+      const compradorRef = doc(db, "users", usuarioAtual.uid);
+
+      const [leilaoSnap, compradorSnap] = await Promise.all([
+        tx.get(leilaoRef),
+        tx.get(compradorRef)
+      ]);
+
+      if (!leilaoSnap.exists()) throw new Error("Leilão não encontrado.");
+      const leilao = leilaoSnap.data();
+      if (leilao.status !== "active") throw new Error("Este leilão já foi encerrado.");
+      if (Date.now() >= Number(leilao.endsAt || 0)) {
+        throw new Error("O tempo deste leilão já terminou.");
+      }
+      if (leilao.sellerUserId === usuarioAtual.uid) {
+        throw new Error("Você não pode dar lance no seu próprio leilão.");
+      }
+      if (leilao.highestBidderId === usuarioAtual.uid) {
+        throw new Error("Você já é o maior licitante deste leilão.");
+      }
+
+      const minimoExigido =
+        Number(leilao.currentBid || 0) > 0
+          ? Number(leilao.currentBid) + LANCE_INCREMENTO_MINIMO
+          : Number(leilao.startingBid || 10);
+
+      if (valorLance < minimoExigido) {
+        throw new Error(`O lance mínimo atual é de ${minimoExigido} Ryous.`);
+      }
+
+      if (!compradorSnap.exists()) throw new Error("Perfil do comprador não encontrado.");
+      const saldoComprador = Number(compradorSnap.data()?.pontos ?? 0);
+      if (saldoComprador < valorLance && !ehContaSemLimite()) {
+        throw new Error("Você não possui Ryous suficientes para este lance.");
+      }
+
+      const anteriorBidderId = leilao.highestBidderId || null;
+      const anteriorBid = Number(leilao.currentBid || 0);
+      let anteriorRef = null;
+      let anteriorSnap = null;
+
+      if (anteriorBidderId && anteriorBid > 0 && anteriorBidderId !== usuarioAtual.uid) {
+        anteriorRef = doc(db, "users", anteriorBidderId);
+        anteriorSnap = await tx.get(anteriorRef);
+      }
+
+      if (!ehContaSemLimite() || saldoComprador >= valorLance) {
+        tx.update(compradorRef, { pontos: Math.max(0, saldoComprador - valorLance) });
+      }
+
+      if (anteriorRef && anteriorSnap?.exists()) {
+        const saldoAnterior = Number(anteriorSnap.data()?.pontos ?? 0);
+        tx.update(anteriorRef, { pontos: saldoAnterior + anteriorBid });
+      }
+
+      tx.update(leilaoRef, {
+        currentBid: valorLance,
+        minNextBid: valorLance + LANCE_INCREMENTO_MINIMO,
+        highestBidderId: usuarioAtual.uid,
+        highestBidderPlayerId: perfilAtual.playerId || "---",
+        highestBidderName: perfilAtual.nome || "Jogador",
+        bidsCount: Number(leilao.bidsCount || 0) + 1,
+        updatedAt: serverTimestamp()
+      });
+    });
+
+    mostrarToast(`Lance de ${valorLance} Ryous registrado!`);
+  } catch (err) {
+    console.error("Erro ao dar lance:", err);
+    mostrarToast(err?.message || "Não foi possível registrar o lance.");
+  } finally {
+    acaoLeilaoEmAndamento = false;
+    render();
+  }
+}
+
+async function finalizarLeilao(auctionId, forcarEncerramentoVendedor = false) {
+  if (!usuarioAtual || !perfilAtual || acaoLeilaoEmAndamento) return;
+
+  acaoLeilaoEmAndamento = true;
+  render();
+
+  try {
+    let mensagemFinal = "Leilão encerrado.";
+
+    await runTransaction(db, async (tx) => {
+      const leilaoRef = doc(db, "auctions", auctionId);
+      const leilaoSnap = await tx.get(leilaoRef);
+      if (!leilaoSnap.exists()) throw new Error("Leilão não encontrado.");
+
+      const leilao = leilaoSnap.data();
+      if (leilao.status !== "active") throw new Error("Este leilão já foi finalizado.");
+
+      const tempoAcabou = Date.now() >= Number(leilao.endsAt || 0);
+      const ehVendedor = leilao.sellerUserId === usuarioAtual.uid;
+
+      if (!tempoAcabou && !(forcarEncerramentoVendedor && ehVendedor)) {
+        throw new Error("O leilão ainda está dentro do prazo.");
+      }
+
+      const cardRef = doc(db, "cards", leilao.cardId);
+      const cardSnap = await tx.get(cardRef);
+      const vencedorId = leilao.highestBidderId || null;
+      const valorFinal = Number(leilao.currentBid || 0);
+      const vendedorRef = doc(db, "users", leilao.sellerUserId);
+      const vendedorSnap = await tx.get(vendedorRef);
+
+      if (vencedorId && valorFinal > 0) {
+        if (cardSnap.exists()) {
+          tx.update(cardRef, {
+            ownerId: vencedorId,
+            inAuction: false,
+            inTrade: false,
+            auctionId: null
+          });
+        }
+        if (vendedorSnap.exists()) {
+          const saldoVendedor = Number(vendedorSnap.data()?.pontos ?? 0);
+          tx.update(vendedorRef, { pontos: saldoVendedor + valorFinal });
+        }
+        tx.update(leilaoRef, {
+          status: "sold",
+          winnerUserId: vencedorId,
+          winnerName: leilao.highestBidderName || "Vencedor",
+          finalPrice: valorFinal,
+          closedAt: serverTimestamp()
+        });
+        mensagemFinal = `Carta arrematada por ${leilao.highestBidderName} (${valorFinal} Ryous)!`;
+      } else {
+        if (cardSnap.exists()) {
+          tx.update(cardRef, {
+            inAuction: false,
+            auctionId: null
+          });
+        }
+        tx.update(leilaoRef, {
+          status: "expired",
+          closedAt: serverTimestamp()
+        });
+        mensagemFinal = "Leilão encerrado sem lances; a carta voltou para a coleção.";
+      }
+    });
+
+    mostrarToast(mensagemFinal);
+  } catch (err) {
+    console.error("Erro ao finalizar leilão:", err);
+    mostrarToast(err?.message || "Não foi possível encerrar o leilão.");
+  } finally {
+    acaoLeilaoEmAndamento = false;
+    render();
+  }
+}
+
+function renderLeilao(app) {
+  const idsNoTime = obterIdsNoTime(perfilAtual);
+  const cartasDisponiveisParaLeiloar = minhasCartas.filter(
+    (c) => !c.inTrade && !c.inAuction && !idsNoTime.has(c.id)
+  );
+
+  const termo = normalizarBuscaCatalogo(buscaLeilaoTexto);
+  const leiloesFiltrados = leiloesAtivos.filter((l) => {
+    const borda = Math.min(3, Math.max(1, Number(l.card?.borda) || 1));
+    if (filtroBordaLeilao !== "todas" && borda !== Number(filtroBordaLeilao)) return false;
+    if (termo) {
+      const p = normalizarBuscaCatalogo(l.card?.personagem || "");
+      const a = normalizarBuscaCatalogo(l.card?.anime || "");
+      const v = normalizarBuscaCatalogo(l.sellerName || "");
+      if (!p.includes(termo) && !a.includes(termo) && !v.includes(termo)) return false;
+    }
+    return true;
+  });
+
+  const meusLeiloes = leiloesAtivos.filter((l) => l.sellerUserId === usuarioAtual?.uid);
+  const meusLancesAtivos = leiloesAtivos.filter((l) => l.highestBidderId === usuarioAtual?.uid);
+
+  app.innerHTML = `
+    <h1>Leilão de Cartas</h1>
+    <p class="sub">Coloque cartas à venda por Ryous, dê lances no mural e acompanhe o tempo de cada leilão.</p>
+
+    <div class="tabs">
+      <button type="button" class="${abaLeilao === "mural" ? "on" : ""}" id="tab-leilao-mural">
+        Mural de Leilões (${leiloesAtivos.length})
+      </button>
+      <button type="button" class="${abaLeilao === "criar" ? "on" : ""}" id="tab-leilao-criar">
+        Leiloar Carta (${cartasDisponiveisParaLeiloar.length})
+      </button>
+      <button type="button" class="${abaLeilao === "meus" ? "on" : ""}" id="tab-leilao-meus">
+        Meus Leilões & Lances (${meusLeiloes.length + meusLancesAtivos.length})
+      </button>
+    </div>
+
+    ${
+      abaLeilao === "criar"
+        ? `
+          <div class="panel">
+            <h2 style="font-size:20px;margin-bottom:8px">Colocar Carta em Leilão</h2>
+            <p class="sub">Cartas escaladas no time, em troca ou já em leilão não aparecem nesta lista.</p>
+            ${
+              cartasDisponiveisParaLeiloar.length === 0
+                ? `<div class="empty"><p class="sub">Você não tem cartas livres no momento para leiloar.</p></div>`
+                : `
+                  <div class="row" style="margin-bottom:14px;gap:14px;flex-wrap:wrap">
+                    <label class="field" style="flex:1;min-width:220px;margin:0">
+                      <span>Escolha a Carta</span>
+                      <select id="select-carta-leilao" class="txt" style="width:100%">
+                        <option value="">Selecione...</option>
+                        ${cartasDisponiveisParaLeiloar
+                          .map(
+                            (c) => `
+                            <option value="${c.id}" ${cartaSelecionadaLeilaoId === c.id ? "selected" : ""}>
+                              ${c.personagem} (${formatarPrint(c.print)}) • ${"★".repeat(c.borda || 1)}
+                            </option>
+                          `
+                          )
+                          .join("")}
+                      </select>
+                    </label>
+
+                    <label class="field" style="width:170px;margin:0">
+                      <span>Lance Inicial (Ryous)</span>
+                      <input id="input-lance-inicial" type="number" min="10" step="5" value="${lanceInicialInput}">
+                    </label>
+
+                    <label class="field" style="width:160px;margin:0">
+                      <span>Duração (Horas)</span>
+                      <select id="select-duracao-leilao" class="txt" style="width:100%">
+                        <option value="1" ${duracaoHorasLeilao === "1" ? "selected" : ""}>1 hora</option>
+                        <option value="6" ${duracaoHorasLeilao === "6" ? "selected" : ""}>6 horas</option>
+                        <option value="12" ${duracaoHorasLeilao === "12" ? "selected" : ""}>12 horas</option>
+                        <option value="24" ${duracaoHorasLeilao === "24" ? "selected" : ""}>24 horas</option>
+                        <option value="72" ${duracaoHorasLeilao === "72" ? "selected" : ""}>72 horas</option>
+                      </select>
+                    </label>
+                  </div>
+
+                  <button type="button" class="btn y" id="btn-confirmar-leilao" ${acaoLeilaoEmAndamento ? "disabled" : ""}>
+                    Publicar no Mural de Leilões
+                  </button>
+                `
+            }
+          </div>
+        `
+        : abaLeilao === "meus"
+        ? `
+          <div class="panel c">
+            <h2 style="font-size:20px;margin-bottom:10px">Meus Leilões Ativos (${meusLeiloes.length})</h2>
+            ${
+              meusLeiloes.length === 0
+                ? `<p class="sub">Você não possui leilões ativos no momento.</p>`
+                : `
+                  <div class="auction-grid" id="meus-leiloes-grid">
+                    ${meusLeiloes
+                      .map((l) => {
+                        const expirado = Date.now() >= Number(l.endsAt || 0);
+                        const valorAtual = Number(l.currentBid || 0) > 0 ? l.currentBid : l.startingBid;
+                        return `
+                          <div class="auction-card">
+                            <div class="auction-top">
+                              <div class="mini">${criarCardHtml(l.card || {})}</div>
+                              <div class="auction-meta">
+                                <span class="tag">${formatarTempoRestanteLeilao(l.endsAt)}</span>
+                                <div class="auction-price">✦ ${valorAtual} Ryous</div>
+                                <div>${Number(l.currentBid || 0) > 0 ? `Maior lance: <b>${l.highestBidderName}</b>` : "Sem lances ainda"}</div>
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              class="btn y"
+                              data-finalizar-leilao="${l.id}"
+                              data-forcar="${expirado ? "0" : "1"}"
+                              ${acaoLeilaoEmAndamento ? "disabled" : ""}
+                            >
+                              ${expirado ? "Concluir & Receber" : "Encerrar Agora"}
+                            </button>
+                          </div>
+                        `;
+                      })
+                      .join("")}
+                  </div>
+                `
+            }
+
+            <h2 style="font-size:20px;margin:22px 0 10px">Lances em que Estou Liderando (${meusLancesAtivos.length})</h2>
+            ${
+              meusLancesAtivos.length === 0
+                ? `<p class="sub" style="margin-bottom:0">Você não lidera nenhum leilão no momento.</p>`
+                : `
+                  <div class="auction-grid" id="meus-lances-grid">
+                    ${meusLancesAtivos
+                      .map((l) => {
+                        const expirado = Date.now() >= Number(l.endsAt || 0);
+                        return `
+                          <div class="auction-card">
+                            <div class="auction-top">
+                              <div class="mini">${criarCardHtml(l.card || {})}</div>
+                              <div class="auction-meta">
+                                <span class="tag">${formatarTempoRestanteLeilao(l.endsAt)}</span>
+                                <div class="auction-price">✦ ${l.currentBid} Ryous</div>
+                                <div>Vendedor: <b>${l.sellerName}</b></div>
+                              </div>
+                            </div>
+                            ${
+                              expirado
+                                ? `<button type="button" class="btn y" data-finalizar-leilao="${l.id}" data-forcar="0" ${acaoLeilaoEmAndamento ? "disabled" : ""}>Resgatar Carta</button>`
+                                : `<span class="tag">Liderando o leilão</span>`
+                            }
+                          </div>
+                        `;
+                      })
+                      .join("")}
+                  </div>
+                `
+            }
+          </div>
+        `
+        : `
+          <div class="panel" id="mural-leilao-panel">
+            <div class="row" style="margin-bottom:14px;gap:10px;flex-wrap:wrap">
+              <h2 style="font-size:20px;margin:0">Mural de Cartas em Leilão (${leiloesFiltrados.length})</h2>
+              <span class="sp"></span>
+              <input
+                id="input-busca-leilao"
+                class="txt"
+                type="text"
+                placeholder="Buscar personagem, anime ou vendedor..."
+                style="min-width:220px"
+                value="${buscaLeilaoTexto.replace(/"/g, "&quot;")}"
+              >
+              <select id="filtro-borda-leilao" class="txt">
+                <option value="todas" ${filtroBordaLeilao === "todas" ? "selected" : ""}>Todas as bordas</option>
+                <option value="1" ${filtroBordaLeilao === "1" ? "selected" : ""}>★ 1 Estrela</option>
+                <option value="2" ${filtroBordaLeilao === "2" ? "selected" : ""}>★★ 2 Estrelas</option>
+                <option value="3" ${filtroBordaLeilao === "3" ? "selected" : ""}>★★★ 3 Estrelas</option>
+              </select>
+            </div>
+
+            ${
+              leiloesFiltrados.length === 0
+                ? `<div class="empty"><p class="sub">Nenhuma carta em leilão no mural no momento.</p></div>`
+                : `
+                  <div class="auction-grid" id="mural-leilao-grid">
+                    ${leiloesFiltrados
+                      .map((l) => {
+                        const temLance = Number(l.currentBid || 0) > 0;
+                        const valorExibido = temLance ? Number(l.currentBid) : Number(l.startingBid || 10);
+                        const lanceMinimo = temLance
+                          ? Number(l.currentBid) + LANCE_INCREMENTO_MINIMO
+                          : Number(l.startingBid || 10);
+                        const ehMeuLeilao = l.sellerUserId === usuarioAtual?.uid;
+                        const souLider = l.highestBidderId === usuarioAtual?.uid;
+                        const expirado = Date.now() >= Number(l.endsAt || 0);
+
+                        return `
+                          <div class="auction-card">
+                            <div class="auction-top">
+                              <div class="mini">${criarCardHtml(l.card || {})}</div>
+                              <div class="auction-meta">
+                                <span class="tag">⏱ ${formatarTempoRestanteLeilao(l.endsAt)}</span>
+                                <div>Vendedor: <b>${l.sellerName || "Jogador"}</b> (ID: ${l.sellerPlayerId || "---"})</div>
+                                <div class="auction-price">✦ ${valorExibido} Ryous</div>
+                                <div>
+                                  ${
+                                    temLance
+                                      ? `Maior lance: <b>${l.highestBidderName || "Jogador"}</b> (${l.bidsCount || 1} lance(s))`
+                                      : `Lance inicial: <b>${l.startingBid || 10} Ryous</b>`
+                                  }
+                                </div>
+                              </div>
+                            </div>
+
+                            ${
+                              expirado
+                                ? `<button type="button" class="btn y" data-finalizar-leilao="${l.id}" data-forcar="0" ${acaoLeilaoEmAndamento ? "disabled" : ""}>Finalizar Leilão</button>`
+                                : ehMeuLeilao
+                                ? `<button type="button" class="btn w" data-finalizar-leilao="${l.id}" data-forcar="1" ${acaoLeilaoEmAndamento ? "disabled" : ""}>Encerrar Meu Leilão</button>`
+                                : souLider
+                                ? `<span class="tag">Você está com o maior lance</span>`
+                                : `
+                                  <div class="auction-bid-row">
+                                    <input
+                                      type="number"
+                                      min="${lanceMinimo}"
+                                      step="5"
+                                      value="${lanceMinimo}"
+                                      id="lance-input-${l.id}"
+                                      aria-label="Valor do lance em Ryous"
+                                    >
+                                    <button
+                                      type="button"
+                                      class="btn"
+                                      data-dar-lance="${l.id}"
+                                      data-input-id="lance-input-${l.id}"
+                                      ${acaoLeilaoEmAndamento ? "disabled" : ""}
+                                    >
+                                      Dar Lance
+                                    </button>
+                                  </div>
+                                `
+                            }
+                          </div>
+                        `;
+                      })
+                      .join("")}
+                  </div>
+                `
+            }
+          </div>
+        `
+    }
+  `;
+
+  vincularVisualizacaoCartas(
+    app,
+    leiloesAtivos.map((l) => ({ ...(l.card || {}), id: l.card?.id || l.cardId || l.id }))
+  );
+
+  document.getElementById("tab-leilao-mural")?.addEventListener("click", () => {
+    abaLeilao = "mural";
+    render();
+  });
+  document.getElementById("tab-leilao-criar")?.addEventListener("click", () => {
+    abaLeilao = "criar";
+    render();
+  });
+  document.getElementById("tab-leilao-meus")?.addEventListener("click", () => {
+    abaLeilao = "meus";
+    render();
+  });
+
+  document.getElementById("select-carta-leilao")?.addEventListener("change", (e) => {
+    cartaSelecionadaLeilaoId = e.target.value;
+  });
+  document.getElementById("input-lance-inicial")?.addEventListener("input", (e) => {
+    lanceInicialInput = e.target.value;
+  });
+  document.getElementById("select-duracao-leilao")?.addEventListener("change", (e) => {
+    duracaoHorasLeilao = e.target.value;
+  });
+  document.getElementById("btn-confirmar-leilao")?.addEventListener("click", criarLeilaoCarta);
+
+  document.getElementById("input-busca-leilao")?.addEventListener("input", (e) => {
+    buscaLeilaoTexto = e.target.value;
+    const pos = e.target.selectionStart;
+    renderLeilao(app);
+    const el = document.getElementById("input-busca-leilao");
+    if (el) {
+      el.focus();
+      if (typeof pos === "number") el.setSelectionRange(pos, pos);
+    }
+  });
+
+  document.getElementById("filtro-borda-leilao")?.addEventListener("change", (e) => {
+    filtroBordaLeilao = e.target.value;
+    renderLeilao(app);
+  });
+
+  app.querySelectorAll("[data-dar-lance]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const auctionId = btn.getAttribute("data-dar-lance");
+      const inputEl = document.getElementById(btn.getAttribute("data-input-id"));
+      darLanceLeilao(auctionId, inputEl?.value);
+    });
+  });
+
+  app.querySelectorAll("[data-finalizar-leilao]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const auctionId = btn.getAttribute("data-finalizar-leilao");
+      const forcar = btn.getAttribute("data-forcar") === "1";
+      finalizarLeilao(auctionId, forcar);
+    });
+  });
 }
 
 let coletandoTimeEmAndamento = false;
@@ -1914,7 +2510,8 @@ async function abrirPacoteFirestore(tipoPacote, quantidade, custo, usarEstoqueCo
           print: proximoPrint,
           borda,
           ownerId: usuarioAtual.uid,
-          inTrade: false
+          inTrade: false,
+          inAuction: false
         };
 
         tx.set(novaCartaRef, {
@@ -2059,8 +2656,8 @@ async function enviarPropostaTroca() {
   const minhasSelecionadas = minhasCartas.filter((c) => ofertadasIds.has(c.id));
   const alvoSelecionadas = cartasAlvo.filter((c) => solicitadasIds.has(c.id));
 
-  if (minhasSelecionadas.some((c) => c.inTrade) || alvoSelecionadas.some((c) => c.inTrade)) {
-    mostrarToast("Uma ou mais cartas selecionadas já estão em outra troca.");
+  if (minhasSelecionadas.some((c) => c.inTrade || c.inAuction) || alvoSelecionadas.some((c) => c.inTrade || c.inAuction)) {
+    mostrarToast("Uma ou mais cartas selecionadas já estão em outra troca ou leilão.");
     return;
   }
 
@@ -2076,14 +2673,14 @@ async function enviarPropostaTroca() {
         if (!snap.exists()) throw new Error("Uma das suas cartas não existe mais.");
         const d = snap.data();
         if (d.ownerId !== usuarioAtual.uid) throw new Error("Você não é o dono de uma carta ofertada.");
-        if (d.inTrade) throw new Error("Uma carta ofertada já está bloqueada em troca.");
+        if (d.inTrade || d.inAuction) throw new Error("Uma carta ofertada já está bloqueada em troca ou leilão.");
       }
 
       for (const snap of requestedSnaps) {
         if (!snap.exists()) throw new Error("Uma carta solicitada não existe mais.");
         const d = snap.data();
         if (d.ownerId !== jogadorAlvo.uid) throw new Error("O outro jogador não possui mais uma carta solicitada.");
-        if (d.inTrade) throw new Error("Uma carta solicitada já está em outra troca.");
+        if (d.inTrade || d.inAuction) throw new Error("Uma carta solicitada já está em outra troca ou leilão.");
       }
 
       for (const ref of offeredRefs) {
@@ -2421,99 +3018,6 @@ function rolarTimeParaDuelo(perfilJogador, listaCartasJogador) {
   return { totalRyous, escaladas, detalhes };
 }
 
-async function desafiarJogadorParaDuelo() {
-  if (!usuarioAtual || !perfilAtual) return;
-  if (!perfilConsultado) {
-    mostrarToast("Busque primeiro o perfil de um adversário pelo código.");
-    return;
-  }
-  if (perfilConsultado.uid === usuarioAtual.uid || perfilConsultado.playerId === perfilAtual.playerId) {
-    mostrarToast("Você não pode duelar contra si mesmo.");
-    return;
-  }
-  if (duelandoEmAndamento) return;
-
-  const meuTime = rolarTimeParaDuelo(perfilAtual, minhasCartas);
-  if (meuTime.escaladas === 0) {
-    mostrarToast("Escale pelo menos 1 carta no seu time antes de duelar!");
-    return;
-  }
-
-  const timeAdversario = rolarTimeParaDuelo(perfilConsultado, cartasPerfilConsultado);
-  if (timeAdversario.escaladas === 0) {
-    mostrarToast(`${perfilConsultado.nome} ainda não possui cartas escaladas no time.`);
-    return;
-  }
-
-  duelandoEmAndamento = true;
-  try {
-    // Em caso de empate exato na soma, desempata com 1 dado d6
-    let desempateInfo = "";
-    let venceu = meuTime.totalRyous > timeAdversario.totalRyous;
-    if (meuTime.totalRyous === timeAdversario.totalRyous) {
-      const dadoMeu = Math.floor(Math.random() * 6) + 1;
-      let dadoAdv = Math.floor(Math.random() * 6) + 1;
-      if (dadoMeu === dadoAdv) {
-        dadoAdv = dadoMeu === 6 ? 5 : dadoMeu + 1;
-      }
-      venceu = dadoMeu > dadoAdv;
-      desempateInfo = `Empate em ${meuTime.totalRyous} Ryous! Dado de desempate: Você (${dadoMeu}) vs ${perfilConsultado.nome} (${dadoAdv}).`;
-    }
-
-    const variacaoMeuSaldo = venceu ? 100 : -50;
-    const variacaoAdvSaldo = venceu ? -50 : 100;
-
-    let novoMeuSaldo = Math.max(0, (perfilAtual.pontos || 0) + variacaoMeuSaldo);
-
-    await runTransaction(db, async (tx) => {
-      const meuRef = doc(db, "users", usuarioAtual.uid);
-      const advRef = doc(db, "users", perfilConsultado.uid);
-      const [meuSnap, advSnap] = await Promise.all([tx.get(meuRef), tx.get(advRef)]);
-
-      const dadosMeu = meuSnap.data() || {};
-      const saldoAtualMeu = Number(dadosMeu.pontos ?? perfilAtual.pontos ?? 0);
-      novoMeuSaldo = Math.max(0, saldoAtualMeu + variacaoMeuSaldo);
-      tx.update(meuRef, { pontos: novoMeuSaldo });
-
-      if (advSnap.exists()) {
-        const dadosAdv = advSnap.data() || {};
-        const saldoAtualAdv = Number(dadosAdv.pontos ?? perfilConsultado.pontos ?? 0);
-        const novoAdvSaldo = Math.max(0, saldoAtualAdv + variacaoAdvSaldo);
-        tx.update(advRef, { pontos: novoAdvSaldo });
-      }
-    });
-
-    perfilAtual.pontos = novoMeuSaldo;
-    if (typeof perfilConsultado.pontos === "number") {
-      perfilConsultado.pontos = Math.max(0, perfilConsultado.pontos + variacaoAdvSaldo);
-    }
-
-    ultimoResultadoDuelo = {
-      venceu,
-      variacaoMeuSaldo,
-      adversarioNome: perfilConsultado.nome,
-      adversarioId: perfilConsultado.playerId,
-      meuTotal: meuTime.totalRyous,
-      advTotal: timeAdversario.totalRyous,
-      meusDetalhes: meuTime.detalhes,
-      advDetalhes: timeAdversario.detalhes,
-      desempateInfo
-    };
-
-    mostrarToast(
-      venceu
-        ? `Vitória no duelo! Você ganhou +100 Ryous!`
-        : `Derrota no duelo! Você perdeu 50 Ryous.`
-    );
-    render();
-  } catch (err) {
-    console.error("Erro ao realizar duelo:", err);
-    mostrarToast(err?.message || "Não foi possível concluir o duelo.");
-  } finally {
-    duelandoEmAndamento = false;
-  }
-}
-
 async function carregarDuelosUsuario(forcar = false) {
   if (!usuarioAtual) {
     duelosRecebidos = [];
@@ -2688,7 +3192,6 @@ async function responderSolicitacaoDuelo(dueloId, aceitar) {
     const ehQuemRecebeu = dueloLocal.toUserId === usuarioAtual.uid;
     const outroUid = ehQuemRecebeu ? dueloLocal.fromUserId : dueloLocal.toUserId;
     const outroNome = ehQuemRecebeu ? dueloLocal.fromUserName : dueloLocal.toUserName;
-    const outroPlayerId = ehQuemRecebeu ? dueloLocal.fromPlayerId : dueloLocal.toPlayerId;
 
     let perfilOutro =
       perfilConsultado && perfilConsultado.uid === outroUid ? perfilConsultado : null;
@@ -3370,7 +3873,7 @@ function renderSeletorCartaParaSlot(slots) {
 
   const idsEmUso = new Set(Object.values(slots).filter(Boolean));
   let disponiveis = minhasCartas.filter(
-    (c) => !c.inTrade && (!idsEmUso.has(c.id) || slots[defAlvo.key] === c.id)
+    (c) => !c.inTrade && !c.inAuction && (!idsEmUso.has(c.id) || slots[defAlvo.key] === c.id)
   );
 
   if (filtroClasseSlot !== "todas") {
@@ -3444,7 +3947,7 @@ function renderSeletorCartaParaSlot(slots) {
 
 function obterRotaAtual() {
   const hash = (window.location.hash || "#inicio").replace(/^#/, "");
-  return ["inicio", "pacotes", "colecao", "trocas", "jogadores"].includes(hash) ? hash : "inicio";
+  return ["inicio", "pacotes", "colecao", "trocas", "leilao", "jogadores"].includes(hash) ? hash : "inicio";
 }
 
 function renderNav(rota) {
@@ -3459,6 +3962,7 @@ function renderNav(rota) {
     { id: "pacotes", label: "Pacotes" },
     { id: "colecao", label: "Coleção", badge: minhasCartas.length },
     { id: "trocas", label: "Trocas", badge: pendentesRecebidas > 0 ? pendentesRecebidas : null },
+    { id: "leilao", label: "Leilão", badge: leiloesAtivos.length > 0 ? leiloesAtivos.length : null },
     { id: "jogadores", label: "Perfil & Duelo", badge: pendentesDuelos > 0 ? pendentesDuelos : null }
   ];
 
@@ -3534,6 +4038,7 @@ function renderInicio(app) {
           <div class="row">
             <a class="btn" href="#pacotes" style="text-decoration:none">Abrir Pacotes</a>
             <a class="btn y" href="#trocas" style="text-decoration:none">Trocar Cartas</a>
+            <a class="btn w" href="#leilao" style="text-decoration:none">Leilão</a>
             <a class="btn w" href="#jogadores" style="text-decoration:none">Perfil & Duelo</a>
             ${criarBotaoDiscordHtml()}
           </div>
@@ -3786,9 +4291,10 @@ function renderColecao(app) {
                 .map(
                   (c) => `
                   <div style="position:relative">
-                    ${criarCardHtml(c, c.inTrade ? "em-troca" : "")}
+                    ${criarCardHtml(c, c.inTrade || c.inAuction ? "em-troca" : "")}
                     ${idsNoTime.has(c.id) ? `<span class="qd">NO TIME</span>` : ""}
                     ${c.inTrade ? `<span class="qd" style="top:auto;bottom:8px">EM TROCA</span>` : ""}
+                    ${!c.inTrade && c.inAuction ? `<span class="qd" style="top:auto;bottom:8px">EM LEILÃO</span>` : ""}
                   </div>
                 `
                 )
@@ -3957,12 +4463,13 @@ function renderTrocas(app) {
                 <div class="cards">
                   ${minhasCartas
                     .map((c) => {
-                      const bloqueada = Boolean(c.inTrade);
+                      const bloqueada = Boolean(c.inTrade || c.inAuction);
                       const sel = ofertadasIds.has(c.id);
                       return `
                         <div style="position:relative">
                           ${criarCardHtml(c, `${sel ? "sel" : ""} ${bloqueada ? "em-troca" : ""}`.trim())}
-                          ${bloqueada ? `<span class="qd">EM TROCA</span>` : ""}
+                          ${c.inTrade ? `<span class="qd">EM TROCA</span>` : ""}
+                          ${!c.inTrade && c.inAuction ? `<span class="qd">EM LEILÃO</span>` : ""}
                         </div>
                       `;
                     })
@@ -3975,12 +4482,13 @@ function renderTrocas(app) {
                 <div class="cards">
                   ${cartasAlvo
                     .map((c) => {
-                      const bloqueada = Boolean(c.inTrade);
+                      const bloqueada = Boolean(c.inTrade || c.inAuction);
                       const sel = solicitadasIds.has(c.id);
                       return `
                         <div style="position:relative">
                           ${criarCardHtml(c, `${sel ? "sel" : ""} ${bloqueada ? "em-troca" : ""}`.trim())}
-                          ${bloqueada ? `<span class="qd">EM TROCA</span>` : ""}
+                          ${c.inTrade ? `<span class="qd">EM TROCA</span>` : ""}
+                          ${!c.inTrade && c.inAuction ? `<span class="qd">EM LEILÃO</span>` : ""}
                         </div>
                       `;
                     })
@@ -4032,8 +4540,8 @@ function renderTrocas(app) {
       const id = el.getAttribute("data-card-id");
       if (!id) return;
       const carta = minhasCartas.find((c) => c.id === id);
-      if (carta?.inTrade) {
-        mostrarToast("Essa carta já está em uma troca.");
+      if (carta?.inTrade || carta?.inAuction) {
+        mostrarToast("Essa carta já está em uma troca ou leilão.");
         return;
       }
       if (ofertadasIds.has(id)) {
@@ -4053,8 +4561,8 @@ function renderTrocas(app) {
       const id = el.getAttribute("data-card-id");
       if (!id) return;
       const carta = cartasAlvo.find((c) => c.id === id);
-      if (carta?.inTrade) {
-        mostrarToast("Essa carta já está em uma troca.");
+      if (carta?.inTrade || carta?.inAuction) {
+        mostrarToast("Essa carta já está em uma troca ou leilão.");
         return;
       }
       if (solicitadasIds.has(id)) {
@@ -4124,6 +4632,7 @@ function render() {
   if (rota === "pacotes") renderPacotes(app);
   else if (rota === "colecao") renderColecao(app);
   else if (rota === "trocas") renderTrocas(app);
+  else if (rota === "leilao") renderLeilao(app);
   else if (rota === "jogadores") renderPerfilEDuelo(app);
   else renderInicio(app);
 }
@@ -4305,6 +4814,7 @@ onAuthStateChanged(auth, async (user) => {
       ultimaAtualizacaoDuelos = 0;
       dueloAtivoEmVisualizacao = null;
       ultimoResultadoDuelo = null;
+      leiloesAtivos = [];
       render();
       return;
     }
@@ -4322,7 +4832,6 @@ function registrarServiceWorkerJogo() {
     try {
       const registration = await navigator.serviceWorker.register("./sw.js");
 
-      // Se já existe uma nova versão baixada esperando para assumir
       if (registration.waiting) {
         mostrarToast("Nova versão do jogo pronta! Atualizando em instantes...");
         registration.waiting.postMessage({ tipo: "ATIVAR_NOVA_VERSAO" });
